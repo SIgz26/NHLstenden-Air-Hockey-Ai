@@ -27,6 +27,7 @@ from ui.widgets.digital_twin_widget import DigitalTwinWindow
 
 # Type alias zodat de type-checker beide workers accepteert
 CameraWorker = LiveCameraWorker | GigECameraWorker
+_TABLE_CALIBRATION_ORDER = "physical-x-from-own-goal-v1"
 
 
 class ClickableVideoLabel(QLabel):
@@ -115,8 +116,10 @@ class OrionLiveDashboard(QWidget):
         self._opcua_connected = False
         self._pending_zero_revision: int | None = None
         self._plc_homed = False
+        self._plc_state: int | None = None
         self._plc_pose_valid = False
         self._plc_has_error = False
+        self._robot_motion_enabled = False
         self._alignment_target_pending: tuple[float, float] | None = None
         self._alignment_target_table_mm: tuple[float, float] | None = None
         self._alignment_target_plc_mm: tuple[float, float] | None = None
@@ -126,8 +129,14 @@ class OrionLiveDashboard(QWidget):
         self._alignment_timer = QTimer(self)
         self._alignment_timer.setInterval(20)
         self._alignment_timer.timeout.connect(self._tick_alignment)
+        self._motion_safety_timer = QTimer(self)
+        self._motion_safety_timer.setInterval(50)
+        self._motion_safety_timer.timeout.connect(
+            self._check_robot_motion_safety
+        )
         self.on_back = on_back_callback
         self._init_ui()
+        self._motion_safety_timer.start()
 
     # ──────────────────────────────────────────────────────────────────
     # UI opbouw
@@ -141,6 +150,7 @@ class OrionLiveDashboard(QWidget):
         layout.addLayout(self._build_content())
         self.refresh_cameras()
         self._refresh_alignment_enabled()
+        self._refresh_robot_motion_button()
 
     def _build_header(self) -> QFrame:
         header = QFrame()
@@ -362,6 +372,18 @@ class OrionLiveDashboard(QWidget):
         )
         self.lbl_plc_machine_status.setWordWrap(True)
         agent_layout.addWidget(self.lbl_plc_machine_status)
+        self.btn_enable_robot_motion = QPushButton("ENABLE ROBOT MOTION")
+        self.btn_enable_robot_motion.setCheckable(True)
+        self.btn_enable_robot_motion.setEnabled(False)
+        self.btn_enable_robot_motion.setToolTip(
+            "Motion requires OPC UA and a homed, error-free PLC in State 30/40. "
+            "Without a fresh puck detection, zero speed is sent while tracking "
+            "remains active."
+        )
+        self.btn_enable_robot_motion.toggled.connect(
+            self._on_robot_motion_toggled
+        )
+        agent_layout.addWidget(self.btn_enable_robot_motion)
 
         layout.addWidget(agent_panel)
         layout.addWidget(self._build_alignment_panel())
@@ -552,6 +574,7 @@ class OrionLiveDashboard(QWidget):
 
         self._apply_bridge_trims(self.live_worker.sim_bridge)
         self._refresh_alignment_enabled()
+        self._refresh_robot_motion_button()
         engine_name = self.combo_engine.currentText()
         self.live_worker.set_engine(engine_name)
         self.live_worker.set_show_table_overlay(self.chk_show_table_overlay.isChecked())
@@ -577,6 +600,7 @@ class OrionLiveDashboard(QWidget):
         self.combo_camera.setEnabled(False)
         self.btn_pause.setEnabled(True)
         self._refresh_alignment_enabled()
+        self._refresh_robot_motion_button()
         self._start_selected_controller()
 
     def _stop_stream(self) -> None:
@@ -595,6 +619,7 @@ class OrionLiveDashboard(QWidget):
         self.live_worker = None
         self._stream_stopping = False
         self._refresh_alignment_enabled()
+        self._refresh_robot_motion_button()
         self.feed_primary.set_table_calibration_mode(False)
         self._manual_table_calibrator.reset()
         self._calibration_frame_size = None
@@ -751,12 +776,119 @@ class OrionLiveDashboard(QWidget):
             with self._action_lock:
                 if generation != self._controller_generation:
                     return
-                self._latest_action_mm_s = limit_velocity(vx_mm_s, vy_mm_s)
+                if (
+                    not self._robot_motion_enabled
+                    or not self._motion_enable_conditions_met()
+                ):
+                    return
                 worker = self.opcua_worker
-                if worker is not None and worker.accepting_commands:
-                    worker.set_target_velocity(*self._latest_action_mm_s)
+                camera = self.live_worker
+                if (
+                    worker is None
+                    or not worker.accepting_commands
+                    or camera is None
+                    or not camera.isRunning()
+                    or not camera.sim_bridge.has_fresh_puck_detection()
+                ):
+                    if (
+                        self._latest_action_mm_s != (0.0, 0.0)
+                        and worker is not None
+                        and worker.accepting_commands
+                    ):
+                        worker.set_target_velocity(0.0, 0.0)
+                    self._latest_action_mm_s = (0.0, 0.0)
+                    return
+                bridge = camera.sim_bridge
+                guarded = bridge.guard_plc_velocity_mm_s(vx_mm_s, vy_mm_s)
+                self._latest_action_mm_s = limit_velocity(*guarded)
+                worker.set_target_velocity(*self._latest_action_mm_s)
 
         return enqueue
+
+    def _motion_enable_conditions_met(self) -> bool:
+        worker = self.opcua_worker
+        return bool(
+            self._opcua_connected
+            and worker is not None
+            and worker.accepting_commands
+            and self._plc_homed
+            and not self._plc_has_error
+            and self._plc_state in {30, 40}
+        )
+
+    def _camera_has_fresh_puck_detection(self) -> bool:
+        camera = self.live_worker
+        return bool(
+            camera is not None
+            and camera.isRunning()
+            and camera.sim_bridge.has_fresh_puck_detection()
+        )
+
+    def _refresh_robot_motion_button(self) -> None:
+        if not hasattr(self, "btn_enable_robot_motion"):
+            return
+        ready = self._motion_enable_conditions_met()
+        if self._robot_motion_enabled and not ready:
+            self.btn_enable_robot_motion.setChecked(False)
+            return
+        self.btn_enable_robot_motion.setEnabled(
+            ready or self._robot_motion_enabled
+        )
+        self.btn_enable_robot_motion.setText(
+            "DISABLE ROBOT MOTION"
+            if self._robot_motion_enabled
+            else "ENABLE ROBOT MOTION"
+        )
+
+    def _check_robot_motion_safety(self) -> None:
+        if (
+            self._robot_motion_enabled
+            and self._motion_enable_conditions_met()
+            and not self._camera_has_fresh_puck_detection()
+        ):
+            worker = self.opcua_worker
+            if (
+                self._latest_action_mm_s != (0.0, 0.0)
+                and worker is not None
+                and worker.accepting_commands
+            ):
+                worker.set_target_velocity(0.0, 0.0)
+            self._latest_action_mm_s = (0.0, 0.0)
+        self._refresh_robot_motion_button()
+
+    def _on_robot_motion_toggled(self, enabled: bool) -> None:
+        worker = self.opcua_worker
+        if enabled:
+            if worker is None or not self._motion_enable_conditions_met():
+                self.btn_enable_robot_motion.setChecked(False)
+                return
+            self._robot_motion_enabled = True
+            self._pending_zero_revision = None
+            worker.set_motion_enabled(True)
+            self.lbl_sac_status.setText(
+                "Robot motion enabled; controller output is sent to the PLC."
+            )
+        else:
+            was_enabled = self._robot_motion_enabled
+            self._robot_motion_enabled = False
+            self._pending_zero_revision = None
+            zero_queued = False
+            if was_enabled and worker is not None and worker.accepting_commands:
+                worker.set_motion_enabled(False)
+                zero_queued = True
+            self._latest_action_mm_s = (0.0, 0.0)
+            if self._alignment_active:
+                self._abort_alignment(
+                    "Robot motion disabled; alignment stopped.",
+                    send_zero=False,
+                )
+            self.lbl_sac_status.setText(
+                "Robot motion disabled; zero setpoint queued."
+                if zero_queued
+                else "Robot motion disabled."
+            )
+        self._refresh_alignment_enabled()
+        self._refresh_robot_motion_button()
 
     def _stop_active_controller(self) -> None:
         self._cancel_alignment(clear_pending=True)
@@ -767,11 +899,17 @@ class OrionLiveDashboard(QWidget):
         with self._action_lock:
             self._controller_generation += 1
             worker = self.opcua_worker
-            if worker is not None and worker.accepting_commands:
+            if (
+                self._robot_motion_enabled
+                and worker is not None
+                and worker.accepting_commands
+            ):
                 revision = worker.set_target_velocity(0.0, 0.0)
                 self._pending_zero_revision = (
                     revision if self._opcua_connected else None
                 )
+            else:
+                self._pending_zero_revision = None
             self._latest_action_mm_s = (0.0, 0.0)
         if self.digital_twin_window is not None:
             self.digital_twin_window.update_sac_action(0.0, 0.0)
@@ -851,6 +989,7 @@ class OrionLiveDashboard(QWidget):
             and self._opcua_connected
             and opcua_worker is not None
             and opcua_worker.accepting_commands
+            and self._robot_motion_enabled
             and self._plc_homed
             and not self._plc_has_error
             and self._plc_pose_valid
@@ -1024,6 +1163,8 @@ class OrionLiveDashboard(QWidget):
         if opcua_worker is None or not opcua_worker.accepting_commands:
             self._abort_alignment("Uitlijning afgebroken: OPC UA niet beschikbaar")
             return
+        velocity = bridge.guard_plc_velocity_mm_s(*velocity)
+        velocity = limit_velocity(*velocity)
         opcua_worker.set_target_velocity(*velocity)
         self._latest_action_mm_s = velocity
         if self.digital_twin_window is not None:
@@ -1089,7 +1230,7 @@ class OrionLiveDashboard(QWidget):
         self._latest_action_mm_s = (vx_mm_s, vy_mm_s)
         if self.digital_twin_window is not None:
             self.digital_twin_window.update_sac_action(
-                vx_mm_s / 1000.0, -vy_mm_s / 1000.0
+                vy_mm_s / 1000.0, vx_mm_s / 1000.0
             )
 
     def _on_scripted_finished(self) -> None:
@@ -1126,8 +1267,10 @@ class OrionLiveDashboard(QWidget):
             worker.start()
             self.btn_toggle_opcua.setText("DISCONNECT OPC UA")
             self._refresh_alignment_enabled()
+            self._refresh_robot_motion_button()
             return
 
+        self.btn_enable_robot_motion.setChecked(False)
         self._abort_alignment("OPC UA wordt verbroken", send_zero=False)
         worker = self.opcua_worker
         if worker is not None:
@@ -1135,6 +1278,7 @@ class OrionLiveDashboard(QWidget):
             self.lbl_opcua_status.setText("OPC UA: Disconnecting (sending zero)")
         self._opcua_connected = False
         self._plc_homed = False
+        self._plc_state = None
         self._plc_pose_valid = False
         self._plc_has_error = False
         if self.live_worker is not None:
@@ -1142,15 +1286,18 @@ class OrionLiveDashboard(QWidget):
         self._pending_zero_revision = None
         self.btn_toggle_opcua.setText("CONNECT OPC UA")
         self._refresh_alignment_enabled()
+        self._refresh_robot_motion_button()
 
     def _on_opcua_status(self, status: str) -> None:
         self.lbl_opcua_status.setText(f"OPC UA: {status}")
         if status.startswith("Connected"):
             self._opcua_connected = True
         elif status in ("Disconnected", "Error"):
+            self.btn_enable_robot_motion.setChecked(False)
             self._opcua_connected = False
             self._pending_zero_revision = None
             self._plc_homed = False
+            self._plc_state = None
             self._plc_pose_valid = False
             self._plc_has_error = status == "Error"
             self._abort_alignment(
@@ -1159,6 +1306,7 @@ class OrionLiveDashboard(QWidget):
             )
             self._start_selected_controller()
         self._refresh_alignment_enabled()
+        self._refresh_robot_motion_button()
 
     def _on_opcua_metrics_updated(self, roundtrip_ms: float, loop_hz: float) -> None:
         if self._opcua_connected:
@@ -1184,8 +1332,10 @@ class OrionLiveDashboard(QWidget):
 
     def _on_opcua_error(self, message: str) -> None:
         self.lbl_opcua_status.setText(f"OPC UA error: {message}")
+        self.btn_enable_robot_motion.setChecked(False)
         self._abort_alignment("Uitlijning afgebroken: OPC UA-fout")
         self._refresh_alignment_enabled()
+        self._refresh_robot_motion_button()
 
     def _on_opcua_zero_written(self, revision: int) -> None:
         if revision != self._pending_zero_revision:
@@ -1199,11 +1349,13 @@ class OrionLiveDashboard(QWidget):
         self._start_selected_controller()
 
     def _on_opcua_finished(self) -> None:
+        self.btn_enable_robot_motion.setChecked(False)
         self._abort_alignment("Uitlijning afgebroken: OPC UA gestopt", send_zero=False)
         if self.opcua_worker is not None and not self.opcua_worker.isRunning():
             self.opcua_worker = None
         self._opcua_connected = False
         self._plc_homed = False
+        self._plc_state = None
         self._plc_pose_valid = False
         self._plc_has_error = False
         if self.live_worker is not None:
@@ -1213,9 +1365,11 @@ class OrionLiveDashboard(QWidget):
         self.btn_toggle_opcua.setText("CONNECT OPC UA")
         if self.lbl_opcua_status.text() == "OPC UA: Disconnected":
             self._refresh_alignment_enabled()
+            self._refresh_robot_motion_button()
             return
         self.lbl_opcua_status.setText("OPC UA: Disconnected")
         self._refresh_alignment_enabled()
+        self._refresh_robot_motion_button()
 
     def _on_plc_pose_updated(self, x_mm: float, y_mm: float) -> None:
         if self.live_worker is not None:
@@ -1236,8 +1390,12 @@ class OrionLiveDashboard(QWidget):
         tracking: bool,
         has_error: bool,
         state_text: str,
+        numeric_state: object,
     ) -> None:
         self._plc_homed = homed
+        self._plc_state = (
+            numeric_state if isinstance(numeric_state, int) else None
+        )
         self._plc_has_error = has_error
         self.lbl_plc_machine_status.setText(
             f"PLC: Homed {'Yes' if homed else 'No'} | "
@@ -1253,6 +1411,7 @@ class OrionLiveDashboard(QWidget):
                 reason = "PLC-fout" if has_error else "PLC niet gehomed"
                 self._abort_alignment(f"Uitlijning afgebroken: {reason}")
         self._refresh_alignment_enabled()
+        self._refresh_robot_motion_button()
 
     def _offer_dummy_sac_model(self) -> bool:
         """Offer the bundled untrained model when no policy has been selected."""
@@ -1304,7 +1463,7 @@ class OrionLiveDashboard(QWidget):
         self._latest_action_mm_s = (vx_mm_s, vy_mm_s)
         if self.digital_twin_window is not None:
             self.digital_twin_window.update_sac_action(
-                -vy_mm_s / 1000.0, vx_mm_s / 1000.0
+                vy_mm_s / 1000.0, vx_mm_s / 1000.0
             )
 
     def _on_sac_error(self, message: str) -> None:
@@ -1336,7 +1495,7 @@ class OrionLiveDashboard(QWidget):
             self.live_worker.set_show_table_overlay(checked)
 
     def _start_table_calibration(self) -> None:
-        """Begin collecting table corners in TL, TR, BR, BL order."""
+        """Begin collecting corners in physical left/right order."""
         self._stop_active_controller()
         worker = self.live_worker
         if worker is None or not worker.isRunning():
@@ -1354,7 +1513,11 @@ class OrionLiveDashboard(QWidget):
         worker.set_auto_calibration_preview(())
         self.feed_primary.set_table_calibration_mode(True)
         self.btn_calibrate_table_corners.setText("CLICK TABLE CORNERS (0/4)")
-        self.status_label.setText("Klik op de tafelpunten in volgorde: TL, TR, BR, BL.")
+        self.status_label.setText(
+            "Klik in volgorde, gezien vanaf achter het eigen doel richting "
+            "tegenstander: eigen-doel links (X-), eigen-doel rechts (X+), "
+            "tegenstander rechts (X+), tegenstander links (X-)."
+        )
 
     def _auto_calibrate_table(self) -> None:
         """Detect the four face-off circles and commit their projected corners."""
@@ -1455,7 +1618,10 @@ class OrionLiveDashboard(QWidget):
             self._manual_table_calibrator.reset()
             worker.set_table_calibration_preview(())
             self.btn_calibrate_table_corners.setText("CLICK TABLE CORNERS (0/4)")
-            self.status_label.setText(f"Ongeldige tafelpunten: {exc}. Klik opnieuw vanaf TL.")
+            self.status_label.setText(
+                f"Ongeldige tafelpunten: {exc}. Klik opnieuw vanaf "
+                "eigen-doel links (X-)."
+            )
 
     def _cancel_table_calibration(self, clear_preview: bool = True) -> None:
         self.feed_primary.set_table_calibration_mode(False)
@@ -1473,6 +1639,7 @@ class OrionLiveDashboard(QWidget):
             "corners": corners,
             "width": frame_size[0],
             "height": frame_size[1],
+            "coordinate_order": _TABLE_CALIBRATION_ORDER,
         }
         self._settings.setValue("table_calibration", json.dumps(calibration))
         self._settings.sync()
@@ -1489,6 +1656,12 @@ class OrionLiveDashboard(QWidget):
 
         try:
             calibration = json.loads(str(stored))
+            if calibration.get("coordinate_order") != _TABLE_CALIBRATION_ORDER:
+                self.status_label.setText(
+                    "Opgeslagen kalibratie gebruikt de oude beeldhoekvolgorde; "
+                    "kalibreer de tafel opnieuw."
+                )
+                return
             saved_width = int(calibration["width"])
             saved_height = int(calibration["height"])
             corners = calibration["corners"]

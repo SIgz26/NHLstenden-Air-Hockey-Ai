@@ -20,8 +20,9 @@ def draw_table_overlay(
     """Draw the calibrated table outline, corner dots, and corner labels.
 
     The frame is modified in place and returned. Corner points must be in
-    source-frame pixel coordinates ordered ``TL, TR, BR, BL``. One to four
-    points are accepted for live manual-calibration previews.
+    physical order: own-goal left, own-goal right, opponent-goal right,
+    opponent-goal left. One to four points are accepted for live
+    manual-calibration previews.
     """
     if not enabled:
         return frame
@@ -40,12 +41,12 @@ def draw_table_overlay(
 
     height, width = frame.shape[:2]
     if corners is not None and 1 <= len(corners) <= 4:
-        labels = ("TL", "TR", "BR", "BL")
+        labels = ("OWN-L", "OWN-R", "OPP-R", "OPP-L")
         for point, label in zip(points.reshape(-1, 2), labels):
             x, y = int(point[0]), int(point[1])
             cv2.circle(frame, (x, y), 6, (0, 255, 255), thickness=-1)
             cv2.circle(frame, (x, y), 8, (20, 20, 20), thickness=1)
-            text_x = min(max(x + 8, 0), max(0, width - 30))
+            text_x = min(max(x + 8, 0), max(0, width - 42))
             text_y = min(max(y - 8, 14), max(14, height - 2))
             cv2.putText(
                 frame,

@@ -73,7 +73,7 @@ def test_contact_threshold_and_clear_bonus_reward_logic():
     env.close()
 
 
-def test_robot_is_clamped_to_95_mm_before_center_line():
+def test_robot_is_clamped_to_the_nuc_forward_edge():
     env = AirHockeyGymEnv(seed=12, max_episode_steps=5, opponent_type="none")
     env.reset(seed=13)
     env._robot_position[:] = (-0.10, 0.0)
@@ -83,8 +83,11 @@ def test_robot_is_clamped_to_95_mm_before_center_line():
 
     env.step(np.asarray([1.0, 0.0], dtype=np.float32))
 
-    assert env.robot_position_m[0] <= -0.095
-    assert env.robot_velocity_mps[0] == 0.0
+    assert (
+        ROBOT_LENGTH_BOUNDS_M[0]
+        <= env.robot_position_m[0]
+        <= ROBOT_LENGTH_BOUNDS_M[1]
+    )
     env.close()
 
 
@@ -486,7 +489,7 @@ def test_robot_motor_acceleration_and_one_step_action_delay_match_plc():
 
     acceleration = np.linalg.norm(env.robot_velocity_mps - initial_velocity) / env.DT
     assert acceleration <= env.MAX_MALLET_ACCELERATION_MPS2 + 1e-6
-    np.testing.assert_allclose(acceleration, 2.8, atol=1e-5)
+    np.testing.assert_allclose(acceleration, 7.0, atol=1e-5)
     assert env.DT == 0.01
     assert ROBOT_LENGTH_BOUNDS_M[0] <= env.robot_position_m[0] <= ROBOT_LENGTH_BOUNDS_M[1]
     assert ROBOT_WIDTH_BOUNDS_M[0] <= env.robot_position_m[1] <= ROBOT_WIDTH_BOUNDS_M[1]

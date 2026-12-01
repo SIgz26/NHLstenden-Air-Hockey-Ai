@@ -49,8 +49,8 @@ class ScriptedOpponentWorker(QThread):
         self.sim_bridge = sim_bridge
         if opponent_name == "Complex Opponent":
             self.opponent: BaseOpponent = ComplexOpponent(
-                max_speed=1.0,
-                kp_scale=0.60,
+                max_speed=2.4,
+                kp_scale=1.0,
                 min_x_ratio=0.25,
                 strike_px_min=0.28,
                 strike_vx_threshold=-0.25,
@@ -123,7 +123,7 @@ class ScriptedOpponentWorker(QThread):
         if desired_velocity_mps.shape != (2,) or not np.isfinite(desired_velocity_mps).all():
             raise ValueError("Opponent must return a finite 2D velocity in m/s")
 
-        # Policies return (depth, width); PLC Y decreases as depth x advances.
+        # Policies use positive depth toward our goal; PLC Y points forward.
         vx_mm_s = float(desired_velocity_mps[1] * 1000.0)
-        vy_mm_s = float(desired_velocity_mps[0] * 1000.0)
+        vy_mm_s = float(-desired_velocity_mps[0] * 1000.0)
         return limit_velocity(vx_mm_s, vy_mm_s)

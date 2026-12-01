@@ -96,8 +96,8 @@ def test_live_complex_opponent_uses_plc_tuning():
     worker = ScriptedOpponentWorker(bridge, "Complex Opponent")
 
     assert isinstance(worker.opponent, ComplexOpponent)
-    assert worker.opponent.max_speed == 1.0
-    assert worker.opponent.kp_scale == 0.60
+    assert worker.opponent.max_speed == 2.4
+    assert worker.opponent.kp_scale == 1.0
     assert worker.opponent.min_x_ratio == 0.25
     assert worker.opponent.strike_px_min == 0.28
     assert worker.opponent.strike_vx_threshold == -0.25

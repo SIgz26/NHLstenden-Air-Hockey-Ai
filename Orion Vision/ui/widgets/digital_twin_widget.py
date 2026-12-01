@@ -94,11 +94,11 @@ class DigitalTwinWidget(QWidget):
             self._observation = vector.copy()
             self.update()
 
-    def update_sac_action(self, vx: float, vy: float) -> None:
-        """Update target velocity in m/s and schedule the target overlay paint."""
-        if not np.isfinite((vx, vy)).all():
+    def update_sac_action(self, length_velocity: float, width_velocity: float) -> None:
+        """Update [length, width] target velocity and schedule the overlay paint."""
+        if not np.isfinite((length_velocity, width_velocity)).all():
             return
-        self._sac_action = (float(vx), float(vy))
+        self._sac_action = (float(length_velocity), float(width_velocity))
         self.update()
 
     def set_manual_control_enabled(self, enabled: bool) -> None:
@@ -133,16 +133,19 @@ class DigitalTwinWidget(QWidget):
         )
         screen_y = float(
             np.clip(
-                1.0 - 2.0 * (point.y() - field.top()) / field.height(),
+                2.0 * (point.y() - field.top()) / field.height() - 1.0,
                 -1.0,
                 1.0,
             )
         )
         plc_x_span = bridge.PLC_X_BOUNDS_MM[1] - bridge.PLC_X_BOUNDS_MM[0]
         plc_y_span = bridge.PLC_Y_BOUNDS_MM[1] - bridge.PLC_Y_BOUNDS_MM[0]
+        plc_target_y = (
+            bridge.PLC_Y_BOUNDS_MM[0] + (screen_x + 1.0) * plc_y_span
+        )
         return (
             screen_y * plc_x_span / 2.0,
-            -screen_x * plc_y_span,
+            plc_target_y - bridge.PLC_Y_TABLE_CENTER_MM,
         )
 
     def mousePressEvent(self, event) -> None:
@@ -222,32 +225,42 @@ class DigitalTwinWidget(QWidget):
             return None
 
         robot_center = self._robot_point(field)
-        vx, vy = self._sac_action
+        length_velocity, width_velocity = self._sac_action
 
-        vx_length = self._visible_vector_length(vx)
-        vy_length = self._visible_vector_length(vy)
-        result_speed = float(np.hypot(vx, vy))
+        length_arrow = self._visible_vector_length(length_velocity)
+        width_arrow = self._visible_vector_length(width_velocity)
+        result_speed = float(np.hypot(length_velocity, width_velocity))
         result_length = self._visible_vector_length(result_speed)
 
-        vx_endpoint = self._clip_to_field(
+        length_endpoint = self._clip_to_field(
             field,
-            QPointF(robot_center.x(), robot_center.y() - np.sign(vx) * vx_length),
+            QPointF(
+                robot_center.x() + np.sign(length_velocity) * length_arrow,
+                robot_center.y(),
+            ),
         )
-        vy_endpoint = self._clip_to_field(
+        width_endpoint = self._clip_to_field(
             field,
-            QPointF(robot_center.x() + np.sign(vy) * vy_length, robot_center.y()),
+            QPointF(
+                robot_center.x(),
+                robot_center.y() + np.sign(width_velocity) * width_arrow,
+            ),
         )
 
-        result_direction_x = vy / result_speed if result_speed > 0.0 else 0.0
-        result_direction_y = vx / result_speed if result_speed > 0.0 else 0.0
+        result_direction_x = (
+            length_velocity / result_speed if result_speed > 0.0 else 0.0
+        )
+        result_direction_y = (
+            width_velocity / result_speed if result_speed > 0.0 else 0.0
+        )
         resultant_endpoint = self._clip_to_field(
             field,
             QPointF(
                 robot_center.x() + result_direction_x * result_length,
-                robot_center.y() - result_direction_y * result_length,
+                robot_center.y() + result_direction_y * result_length,
             ),
         )
-        return vx_endpoint, vy_endpoint, resultant_endpoint
+        return length_endpoint, width_endpoint, resultant_endpoint
 
     @classmethod
     def _visible_vector_length(cls, speed: float) -> float:
@@ -283,11 +296,15 @@ class DigitalTwinWidget(QWidget):
         return cls._physical_radius_pixels(field, CONTRACT_PUCK_RADIUS_M)
 
     def _robot_point(self, field: QRectF) -> QPointF:
-        """Map PLC-Y from the robot goal to the center line."""
+        """Map PLC-Y to screen X and PLC-X to screen Y, like the puck."""
+        if self._observation.size == 12:
+            robot_length, robot_width = map(float, self._observation[6:8])
+        else:
+            robot_width, robot_length = map(float, self._observation[6:8])
         return self._field_point(
             field,
-            (float(self._observation[7]) - 1.0) / 2.0,
-            float(self._observation[6]),
+            robot_length,
+            -robot_width,
         )
 
     def get_action_endpoint_clearances(
@@ -314,8 +331,22 @@ class DigitalTwinWidget(QWidget):
             return None
         resultant_endpoint = endpoints[2]
         return (
-            float(np.clip(2.0 * (resultant_endpoint.x() - field.left()) / field.width() - 1.0, -1.0, 1.0)),
-            float(np.clip(1.0 - 2.0 * (resultant_endpoint.y() - field.top()) / field.height(), -1.0, 1.0)),
+            float(
+                np.clip(
+                    2.0 * (resultant_endpoint.x() - field.left()) / field.width()
+                    - 1.0,
+                    -1.0,
+                    1.0,
+                )
+            ),
+            float(
+                np.clip(
+                    2.0 * (resultant_endpoint.y() - field.center().y())
+                    / field.height(),
+                    -1.0,
+                    1.0,
+                )
+            ),
         )
 
     def _refresh_observation(self) -> None:
@@ -339,10 +370,13 @@ class DigitalTwinWidget(QWidget):
             field.top() + (1.0 - y) * field.height() / 2.0,
         )
 
-    @classmethod
-    def _puck_point(cls, field: QRectF, puck_x: float, puck_y: float) -> QPointF:
-        """Map length Y to screen X and width X to screen Y, like the robot."""
-        return cls._field_point(field, x=puck_y, y=puck_x)
+    def _puck_point(self, field: QRectF, puck_x: float, puck_y: float) -> QPointF:
+        """Map length to screen X and width to screen Y for either observation."""
+        if self._observation.size == 12:
+            length, width = puck_x, puck_y
+        else:
+            width, length = puck_x, puck_y
+        return self._field_point(field, x=length, y=-width)
 
     def _field_rect(self) -> QRectF:
         """Return a centered landscape field rectangle without stretching."""
@@ -458,8 +492,8 @@ class DigitalTwinWidget(QWidget):
                 opponent_x = float(self._observation[4])
                 opponent_y = float(self._observation[5])
                 projection_seconds = 0.25
-                opponent_start = self._field_point(field, opponent_x, opponent_y)
-                opponent_end = self._field_point(
+                opponent_start = self._puck_point(field, opponent_x, opponent_y)
+                opponent_end = self._puck_point(
                     field,
                     opponent_x + opponent_vx * projection_seconds,
                     opponent_y + opponent_vy * projection_seconds,
@@ -494,7 +528,7 @@ class DigitalTwinWidget(QWidget):
         painter.setBrush(QColor("#f4b942"))
         painter.drawEllipse(puck_center, radius, radius)
 
-        opponent_center = self._field_point(
+        opponent_center = self._puck_point(
             field, self._observation[4], self._observation[5]
         )
         opponent_radius = self._robot_marker_radius(field)
@@ -534,7 +568,7 @@ class DigitalTwinWidget(QWidget):
             painter.drawText(
                 QRectF(field.left() + 8.0, field.bottom() - 24.0, field.width() - 16.0, 18.0),
                 Qt.AlignLeft | Qt.AlignVCenter,
-                f"Vx: {vx:.2f} m/s | Vy: {vy:.2f} m/s",
+                f"Vy/length: {vx:.2f} m/s | Vx/width: {vy:.2f} m/s",
             )
 
         action_endpoints = self.get_action_vector_endpoints(field)
@@ -545,7 +579,7 @@ class DigitalTwinWidget(QWidget):
                 robot_center,
                 vx_endpoint,
                 QColor("#f25f5c"),
-                "Vx",
+                "Vy",
                 label_offset=(7.0, -9.0),
                 width=3.0,
             )
@@ -554,7 +588,7 @@ class DigitalTwinWidget(QWidget):
                 robot_center,
                 vy_endpoint,
                 QColor("#70d687"),
-                "Vy",
+                "Vx",
                 label_offset=(8.0, 13.0),
                 width=3.0,
             )
@@ -653,6 +687,6 @@ class DigitalTwinWindow(QDialog):
         """Set the live worker bridge shown in this window."""
         self.twin_widget.update_bridge(sim_bridge)
 
-    def update_sac_action(self, vx: float, vy: float) -> None:
-        """Forward current SAC target velocity to the twin widget."""
-        self.twin_widget.update_sac_action(vx, vy)
+    def update_sac_action(self, length_velocity: float, width_velocity: float) -> None:
+        """Forward [length, width] SAC target velocity to the twin widget."""
+        self.twin_widget.update_sac_action(length_velocity, width_velocity)

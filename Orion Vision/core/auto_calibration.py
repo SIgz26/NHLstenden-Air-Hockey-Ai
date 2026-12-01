@@ -25,7 +25,7 @@ CIRCLE_OFFSET_WIDTH_MM = 240.0
 
 @dataclass(frozen=True)
 class AutoCalibrationDetection:
-    """Detected circle centers and the projected physical table corners."""
+    """Detected centers and projected corners in physical X/Y order."""
 
     circle_centers_px: TableCorners
     circle_radii_px: tuple[float, float, float, float]
@@ -62,12 +62,15 @@ def auto_detect_table_corners(
     *,
     return_details: bool = False,
 ) -> TableCorners | AutoCalibrationDetection | None:
-    """Detect four black face-off circles and project corners in Orion order.
+    """Detect four black face-off circles and project physical table corners.
 
     Camera frames are BGR by default, matching both Orion camera workers.
     Set ``is_rgb`` when supplying an RGB frame. Circle offsets are measured
-    inward from the full table edges. ``None`` means that one or more circles
-    could not be detected reliably.
+    inward from the full table edges. Returned corners use the order expected
+    by SimBridge: own-goal left (X-), own-goal right (X+), opponent-goal right
+    (X+), opponent-goal left (X-), as viewed from behind our goal. The
+    installed landscape camera sees physical +X toward image-bottom. ``None``
+    means that one or more circles could not be detected reliably.
     """
     image = np.asarray(frame)
     if image.ndim != 3 or image.shape[2] != 3 or min(image.shape[:2]) < 32:
@@ -139,11 +142,11 @@ def auto_detect_table_corners(
         )
         detected.append((refined_x, refined_y, float(circle[2])))
 
-    # The quadrant order above is image TL, TR, BR, BL. SimBridge's canonical
-    # table axes are width across X and length along Y; landscape cameras see
-    # the long axis horizontally, so rotate the sequence by one corner.
+    # Face-off circles are symmetric, so the installed landscape camera's
+    # physical orientation is encoded here: +X is toward image-bottom, while
+    # the own-goal-to-opponent direction remains image-left to image-right.
     if width > height:
-        detected = [detected[3], detected[0], detected[1], detected[2]]
+        detected = [detected[0], detected[3], detected[2], detected[1]]
 
     circle_centers = np.asarray(
         [[x, y] for x, y, _ in detected], dtype=np.float32
@@ -181,17 +184,12 @@ def auto_detect_table_corners(
     corners: TableCorners = (
         corner_points[0], corner_points[1], corner_points[2], corner_points[3]
     )
-    center_points = [
-        (float(point[0]), float(point[1])) for point in circle_centers
-    ]
+    center_points = [(float(point[0]), float(point[1])) for point in circle_centers]
     centers: TableCorners = (
-        center_points[3], center_points[2], center_points[1], center_points[0]
+        center_points[0], center_points[1], center_points[2], center_points[3]
     )
     radii_values = [float(circle[2]) for circle in detected]
-    radii = (
-        radii_values[3], radii_values[2], radii_values[1], radii_values[0]
-    )
-    corners = (corners[3], corners[2], corners[1], corners[0])
+    radii = (radii_values[0], radii_values[1], radii_values[2], radii_values[3])
     if return_details:
         return AutoCalibrationDetection(
             circle_centers_px=centers,
@@ -281,9 +279,14 @@ def _refine_circle_center(
 
 
 class ManualTableCalibrator:
-    """Collect the four table corners in TL, TR, BR, BL click order."""
+    """Collect physical corners as viewed from behind our goal."""
 
-    CORNER_LABELS = ("TL", "TR", "BR", "BL")
+    CORNER_LABELS = (
+        "own-goal left (X-)",
+        "own-goal right (X+)",
+        "opponent-goal right (X+)",
+        "opponent-goal left (X-)",
+    )
 
     def __init__(self) -> None:
         self._corners: list[tuple[float, float]] = []

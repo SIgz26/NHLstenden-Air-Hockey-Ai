@@ -67,15 +67,15 @@ def mouse_position_to_world(
     """Convert a screen point into a legal left-side mallet target in meters."""
     if field_width <= 0.0 or field_height <= 0.0:
         raise ValueError("field dimensions must be positive")
+    del mallet_radius_m  # Active NUC bounds already account for mallet clearance.
     x_fraction = np.clip((mouse_x - field_left) / field_width, 0.0, 1.0)
     y_fraction = np.clip((mouse_y - field_top) / field_height, 0.0, 1.0)
     x_m = (x_fraction - 0.5) * field_length_m
     y_m = (0.5 - y_fraction) * field_width_m
-    legal_min_x = max(-field_length_m / 2.0 + mallet_radius_m, min_x_m)
     legal_min_y = ROBOT_WIDTH_BOUNDS_M[0]
     legal_max_y = ROBOT_WIDTH_BOUNDS_M[1]
     return (
-        float(np.clip(x_m, max(min_x_m, legal_min_x), min(max_x_m, -mallet_radius_m))),
+        float(np.clip(x_m, min_x_m, max_x_m)),
         float(np.clip(y_m, legal_min_y, legal_max_y)),
     )
 

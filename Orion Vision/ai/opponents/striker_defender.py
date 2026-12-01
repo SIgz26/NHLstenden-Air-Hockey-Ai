@@ -4,7 +4,14 @@ from __future__ import annotations
 
 import numpy as np
 
-from core.coordinate_contract import PUCK_RADIUS_M as CONTRACT_PUCK_RADIUS_M
+from core.coordinate_contract import (
+    CONTROL_DT_S as CONTRACT_CONTROL_DT_S,
+    MALLET_FORWARD_MAX_SPEED_MPS,
+    MALLET_LATERAL_MAX_SPEED_MPS,
+    MALLET_MAX_ACCELERATION_MPS2,
+    MALLET_REVERSE_MAX_SPEED_MPS,
+    PUCK_RADIUS_M as CONTRACT_PUCK_RADIUS_M,
+)
 
 from .base_opponent import BaseOpponent
 
@@ -13,7 +20,7 @@ class SimpleStrikerOpponent(BaseOpponent):
     """Wacht achterin, en slaat zodra de puck voor de mallet komt."""
 
     # Kies slagvorm om te testen op de tafel:
-    # - "CHARGE_AND_SNAP": eerst uitlijnen in breedte, dan recht naar voren uithalen (1.0 m/s H-bot voordeel)
+    # - "CHARGE_AND_SNAP": eerst uitlijnen in breedte, dan recht naar voren uithalen (1.8 m/s H-bot voordeel)
     # - "DIRECT_THROUGH" : direct diagonaal door de puck heen slaan richting tegenstandersdoel
     STRIKE_STYLE = "CHARGE_AND_SNAP"
     AIM_AT_GOAL = False  # False = recht vooruit slaan (makkelijkst te tunen), True = richten op (-0.97, 0.0)
@@ -30,15 +37,15 @@ class SimpleStrikerOpponent(BaseOpponent):
     PUCK_FRONT_CLEARANCE_M = 0.03     # Puck moet minstens 3 cm vóór de mallet liggen
 
     # Snelheden & acceleratie (veilig voor tandriemen)
-    HOME_SPEED_MPS = 0.65
-    ALIGN_SPEED_MPS = 0.80
-    STRIKE_FORWARD_SPEED_MPS = 0.95   # Voorwaartse slagsnelheid (max 1.0 m/s op PLC)
-    STRIKE_SIDE_SPEED_MPS = 0.80      # Zijwaartse slagsnelheid (max 0.85 m/s op PLC)
-    MAX_ACCEL_MPS2 = 2.6
-    CONTROL_DT_S = 0.01
+    HOME_SPEED_MPS = MALLET_REVERSE_MAX_SPEED_MPS
+    ALIGN_SPEED_MPS = MALLET_LATERAL_MAX_SPEED_MPS
+    STRIKE_FORWARD_SPEED_MPS = MALLET_FORWARD_MAX_SPEED_MPS
+    STRIKE_SIDE_SPEED_MPS = MALLET_LATERAL_MAX_SPEED_MPS
+    MAX_ACCEL_MPS2 = MALLET_MAX_ACCELERATION_MPS2
+    CONTROL_DT_S = CONTRACT_CONTROL_DT_S
 
     # Slag-parameters om mee te experimenteren
-    FOLLOW_THROUGH_M = 0.14           # Hoe ver voorbij de puck de slag doorloopt
+    FOLLOW_THROUGH_M = 0.5           # Hoe ver voorbij de puck de slag doorloopt
     SNAP_WIDTH_TOLERANCE_M = 0.035    # Bij CHARGE_AND_SNAP: hoe strak uitgelijnd vóór hij uithaalt
     LOOKAHEAD_TIME_S = 0.12           # Voorspelt waar de puck over X seconden is
     HOME_TRACK_GAIN = 0.35            # 0.0 = blijft stil in midden wachten, 0.35 = volgt puck licht in breedte

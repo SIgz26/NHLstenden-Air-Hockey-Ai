@@ -11,7 +11,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 import numpy as np
-from PyQt5.QtCore import QPoint, Qt, QTimer
+from PyQt5.QtCore import QPoint, QPointF, Qt, QTimer
 from PyQt5.QtGui import QColor, QImage
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication
@@ -29,22 +29,22 @@ def test_scripted_plc_velocity_signs_align_with_twin_action_axes():
     widget.update_observation_vector(observation)
 
     plc_vx_mm_s = 120.0
-    plc_vy_mm_s = -160.0
+    plc_vy_mm_s = 160.0
     widget.update_sac_action(
+        plc_vy_mm_s / 1000.0,
         plc_vx_mm_s / 1000.0,
-        -plc_vy_mm_s / 1000.0,
     )
 
     robot = widget._robot_point(field)
     endpoints = widget.get_action_vector_endpoints(field)
     assert endpoints is not None
-    vx_endpoint, vy_endpoint, result_endpoint = endpoints
-    assert vx_endpoint.x() == robot.x()
-    assert vx_endpoint.y() < robot.y()
-    assert vy_endpoint.x() > robot.x()
-    assert vy_endpoint.y() == robot.y()
+    length_endpoint, width_endpoint, result_endpoint = endpoints
+    assert length_endpoint.x() > robot.x()
+    assert length_endpoint.y() == robot.y()
+    assert width_endpoint.x() == robot.x()
+    assert width_endpoint.y() > robot.y()
     assert result_endpoint.x() > robot.x()
-    assert result_endpoint.y() < robot.y()
+    assert result_endpoint.y() > robot.y()
 
     widget.close()
     app.processEvents()
@@ -55,21 +55,21 @@ def test_puck_uses_robot_screen_axes_for_position_and_velocity():
     widget = DigitalTwinWidget()
     field = widget._field_rect()
 
-    own_goal_and_bottom = widget._puck_point(field, -1.0, -1.0)
-    opponent_goal_and_top = widget._puck_point(field, 1.0, 1.0)
-    assert own_goal_and_bottom.x() == field.left()
-    assert own_goal_and_bottom.y() == field.bottom()
-    assert opponent_goal_and_top.x() == field.right()
-    assert opponent_goal_and_top.y() == field.top()
+    own_goal_and_top = widget._puck_point(field, -1.0, -1.0)
+    opponent_goal_and_bottom = widget._puck_point(field, 1.0, 1.0)
+    assert own_goal_and_top.x() == field.left()
+    assert own_goal_and_top.y() == field.top()
+    assert opponent_goal_and_bottom.x() == field.right()
+    assert opponent_goal_and_bottom.y() == field.bottom()
 
     puck_x, puck_y = -0.5, -0.5
     start = widget._puck_point(field, puck_x, puck_y)
-    width_axis_end = widget._puck_point(field, puck_x + 0.5, puck_y)
-    length_axis_end = widget._puck_point(field, puck_x, puck_y + 0.5)
-    assert width_axis_end.x() == start.x()
-    assert width_axis_end.y() < start.y()
+    length_axis_end = widget._puck_point(field, puck_x + 0.5, puck_y)
+    width_axis_end = widget._puck_point(field, puck_x, puck_y + 0.5)
     assert length_axis_end.x() > start.x()
     assert length_axis_end.y() == start.y()
+    assert width_axis_end.x() == start.x()
+    assert width_axis_end.y() > start.y()
 
     velocity_end = widget._puck_point(
         field,
@@ -77,7 +77,70 @@ def test_puck_uses_robot_screen_axes_for_position_and_velocity():
         puck_y + 0.5 * 3.0,
     )
     assert velocity_end.x() > start.x()
-    assert velocity_end.y() < start.y()
+    assert velocity_end.y() > start.y()
+
+    widget.close()
+    app.processEvents()
+
+
+def test_calibrated_puck_y_places_both_goals_and_velocity_in_correct_twin_half():
+    app = QApplication.instance() or QApplication([])
+    bridge = SimBridge(invert_y=True)
+    bridge.set_table_corners(
+        own_goal_left=(0.0, 0.0),
+        own_goal_right=(1000.0, 0.0),
+        opponent_goal_right=(1000.0, 1000.0),
+        opponent_goal_left=(0.0, 1000.0),
+    )
+    bridge.configure_physical_table_bounds()
+    bridge.set_robot_position_mm(120.0, 395.0)
+    widget = DigitalTwinWidget(bridge)
+    field = widget._field_rect()
+
+    bridge.update(500.0, 0.0, 0.0, 10.0, frame_rate=60.0)
+    widget._refresh_observation()
+    own_goal_observation = widget._observation.copy()
+    own_goal_puck = widget._puck_point(
+        field, own_goal_observation[0], own_goal_observation[1]
+    )
+    own_goal_velocity_end = widget._puck_point(
+        field,
+        own_goal_observation[0] + own_goal_observation[2] * 3.0,
+        own_goal_observation[1] + own_goal_observation[3] * 3.0,
+    )
+
+    bridge.update(500.0, 1000.0, 0.0, 0.0, frame_rate=60.0)
+    widget._refresh_observation()
+    opponent_goal_observation = widget._observation.copy()
+    opponent_goal_puck = widget._puck_point(
+        field, opponent_goal_observation[0], opponent_goal_observation[1]
+    )
+
+    assert own_goal_puck.x() < field.center().x()
+    assert opponent_goal_puck.x() > field.center().x()
+    assert own_goal_velocity_end.x() > own_goal_puck.x()
+    assert own_goal_observation[0] == opponent_goal_observation[0]
+    np.testing.assert_allclose(
+        own_goal_observation[6:8], opponent_goal_observation[6:8]
+    )
+
+    widget.close()
+    app.processEvents()
+
+
+def test_legacy_observation_maps_plc_y_to_screen_length_axis():
+    app = QApplication.instance() or QApplication([])
+    widget = DigitalTwinWidget()
+    field = widget._field_rect()
+    observation = np.zeros(8, dtype=np.float32)
+    observation[6] = 0.5
+    observation[7] = -1.0
+    widget.update_observation_vector(observation)
+
+    robot = widget._robot_point(field)
+
+    assert robot.x() == field.left()
+    assert robot.y() > field.center().y()
 
     widget.close()
     app.processEvents()
@@ -87,10 +150,10 @@ def test_mouse_drag_emits_clamped_table_position_only_when_enabled():
     app = QApplication.instance() or QApplication([])
     bridge = SimBridge(invert_y=True)
     bridge.set_table_corners(
-        top_left=(0.0, 0.0),
-        top_right=(1020.0, 0.0),
-        bottom_right=(1020.0, 1940.0),
-        bottom_left=(0.0, 1940.0),
+        own_goal_left=(0.0, 0.0),
+        own_goal_right=(1020.0, 0.0),
+        opponent_goal_right=(1020.0, 1940.0),
+        opponent_goal_left=(0.0, 1940.0),
     )
     bridge.configure_physical_table_bounds()
     bridge.update(510.0, 970.0, 0.0, 0.0, frame_rate=30.0)
@@ -119,10 +182,13 @@ def test_mouse_drag_emits_clamped_table_position_only_when_enabled():
     QTest.mouseRelease(widget, Qt.LeftButton, Qt.NoModifier, move)
 
     assert targets
-    expected = widget._table_target_from_point(move, field)
+    expected = widget._table_target_from_point(
+        QPointF(move) + widget._drag_offset,
+        field,
+    )
     assert expected is not None
     np.testing.assert_allclose(targets[-1], expected, atol=1e-6)
-    assert targets[-1][1] > 0.0
+    assert targets[-1][1] < 0.0
     half_x_range = (
         bridge.PLC_X_BOUNDS_MM[1] - bridge.PLC_X_BOUNDS_MM[0]
     ) / 2.0
@@ -136,10 +202,10 @@ def test_mouse_target_maps_to_plc_robot_workspace():
     app = QApplication.instance() or QApplication([])
     bridge = SimBridge()
     bridge.set_table_corners(
-        top_left=(0.0, 0.0),
-        top_right=(1020.0, 0.0),
-        bottom_right=(1020.0, 1940.0),
-        bottom_left=(0.0, 1940.0),
+        own_goal_left=(0.0, 0.0),
+        own_goal_right=(1020.0, 0.0),
+        opponent_goal_right=(1020.0, 1940.0),
+        opponent_goal_left=(0.0, 1940.0),
     )
     bridge.configure_physical_table_bounds()
     widget = DigitalTwinWidget(bridge)
@@ -167,8 +233,32 @@ def test_mouse_target_maps_to_plc_robot_workspace():
     )
     assert top_target is not None
     assert bottom_target is not None
-    assert bridge.physical_target_to_plc_mm(*top_target)[0] > 0.0
-    assert bridge.physical_target_to_plc_mm(*bottom_target)[0] < 0.0
+    assert bridge.physical_target_to_plc_mm(*top_target)[0] < 0.0
+    assert bridge.physical_target_to_plc_mm(*bottom_target)[0] > 0.0
+
+    widget.close()
+    app.processEvents()
+
+
+def test_plc_rear_wall_pose_is_centered_in_twin_width_and_at_rear_edge():
+    app = QApplication.instance() or QApplication([])
+    bridge = SimBridge()
+    bridge.set_table_corners(
+        own_goal_left=(0.0, 0.0),
+        own_goal_right=(1020.0, 0.0),
+        opponent_goal_right=(1020.0, 1940.0),
+        opponent_goal_left=(0.0, 1940.0),
+    )
+    bridge.configure_physical_table_bounds()
+    bridge.update(510.0, 970.0, 0.0, 0.0, frame_rate=30.0)
+    bridge.set_robot_position_mm(0.0, -20.0)
+
+    widget = DigitalTwinWidget(bridge)
+    field = widget._field_rect()
+    robot = widget._robot_point(field)
+
+    assert robot.x() == field.left()
+    assert robot.y() == field.center().y()
 
     widget.close()
     app.processEvents()
@@ -214,10 +304,10 @@ def test_digital_twin_renders_dummy_observation():
     ) < 1e-6
     assert DigitalTwinWidget.FIELD_WIDTH_MM == 1940.0
     assert DigitalTwinWidget.FIELD_DEPTH_MM == 1020.0
-    assert DigitalTwinWidget._twin_point(field, -1.0, -1.0).x() == field.left()
-    assert DigitalTwinWidget._twin_point(field, -1.0, -1.0).y() == field.top()
-    assert DigitalTwinWidget._twin_point(field, 1.0, 1.0).x() == field.right()
-    assert DigitalTwinWidget._twin_point(field, 1.0, 1.0).y() == field.bottom()
+    assert DigitalTwinWidget._field_point(field, -1.0, -1.0).x() == field.left()
+    assert DigitalTwinWidget._field_point(field, -1.0, -1.0).y() == field.bottom()
+    assert DigitalTwinWidget._field_point(field, 1.0, 1.0).x() == field.right()
+    assert DigitalTwinWidget._field_point(field, 1.0, 1.0).y() == field.top()
     assert image.pixelColor(20, 20) != QColor("#000000")
 
     widget.close()
@@ -247,14 +337,14 @@ def test_sac_action_target_vector_scales_from_robot_and_renders_at_sizes():
     widget.update_sac_action(0.8, -0.4)
 
     field = widget._field_rect()
-    robot = widget._twin_point(field, *_make_dummy_bridge().get_observation_vector()[6:8])
+    robot = widget._robot_point(field)
     endpoints = widget.get_action_vector_endpoints(field)
     assert endpoints is not None
-    vx_endpoint, vy_endpoint, target_endpoint = endpoints
-    assert vx_endpoint.y() > robot.y()
-    assert vy_endpoint.x() > robot.x()
+    length_endpoint, width_endpoint, target_endpoint = endpoints
+    assert length_endpoint.x() > robot.x()
+    assert width_endpoint.y() < robot.y()
     assert target_endpoint.x() > robot.x()
-    assert target_endpoint.y() > robot.y()
+    assert target_endpoint.y() < robot.y()
     assert widget.get_robot_action_target() is not None
     clearances = widget.get_action_endpoint_clearances(field)
     assert clearances is not None
@@ -290,20 +380,20 @@ def test_small_sac_actions_get_visible_component_and_resultant_vectors():
     widget.update_sac_action(0.05, -0.01)
 
     field = widget._field_rect()
-    robot = widget._twin_point(field, float(observation[6]), float(observation[7]))
+    robot = widget._robot_point(field)
     endpoints = widget.get_action_vector_endpoints(field)
     assert endpoints is not None
-    vx_endpoint, vy_endpoint, resultant_endpoint = endpoints
+    length_endpoint, width_endpoint, resultant_endpoint = endpoints
     clearances = widget.get_action_endpoint_clearances(field)
     robot_radius = widget._robot_marker_radius(field)
     assert clearances is not None
     assert all(distance >= robot_radius + 10.0 for distance in clearances)
 
-    assert abs(vx_endpoint.y() - robot.y()) >= widget.MIN_ACTION_VECTOR_PIXELS - 0.01
-    assert abs(vx_endpoint.x() - robot.x()) < 0.01
-    assert abs(vy_endpoint.x() - robot.x()) >= widget.MIN_ACTION_VECTOR_PIXELS - 0.01
-    assert abs(vy_endpoint.y() - robot.y()) < 0.01
-    assert vy_endpoint.x() > robot.x()
+    assert abs(length_endpoint.x() - robot.x()) >= widget.MIN_ACTION_VECTOR_PIXELS - 0.01
+    assert abs(length_endpoint.y() - robot.y()) < 0.01
+    assert abs(width_endpoint.y() - robot.y()) >= widget.MIN_ACTION_VECTOR_PIXELS - 0.01
+    assert abs(width_endpoint.x() - robot.x()) < 0.01
+    assert width_endpoint.y() < robot.y()
     assert np.hypot(
         resultant_endpoint.x() - robot.x(),
         resultant_endpoint.y() - robot.y(),
@@ -314,9 +404,15 @@ def test_small_sac_actions_get_visible_component_and_resultant_vectors():
     widget.render(image)
     center_pixel = image.pixelColor(round(robot.x()), round(robot.y()))
     assert center_pixel.red() > 200 and center_pixel.green() > 100
-    assert image.pixelColor(round(vx_endpoint.x()), round(vx_endpoint.y())) != QColor("#000000")
-    assert image.pixelColor(round(vy_endpoint.x()), round(vy_endpoint.y())) != QColor("#000000")
-    assert image.pixelColor(round(resultant_endpoint.x()), round(resultant_endpoint.y())) != QColor("#000000")
+    assert image.pixelColor(
+        round(length_endpoint.x()), round(length_endpoint.y())
+    ) != QColor("#000000")
+    assert image.pixelColor(
+        round(width_endpoint.x()), round(width_endpoint.y())
+    ) != QColor("#000000")
+    assert image.pixelColor(
+        round(resultant_endpoint.x()), round(resultant_endpoint.y())
+    ) != QColor("#000000")
 
     widget.close()
     app.processEvents()

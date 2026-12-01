@@ -24,25 +24,88 @@ PUCK_RADIUS_MM = PUCK_RADIUS_M * 1000.0
 MALLET_PUCK_COLLISION_DISTANCE_MM = MALLET_PUCK_COLLISION_DISTANCE_M * 1000.0
 
 PUCK_MAX_SPEED_MPS = 5.0
-MALLET_FORWARD_MAX_SPEED_MPS = 1.0
-MALLET_REVERSE_MAX_SPEED_MPS = 0.85
-MALLET_LATERAL_MAX_SPEED_MPS = 0.85
-MALLET_MAX_ACCELERATION_MPS2 = 2.8
-MOTOR_MAX_SPEED_MPS = 1.0
+MALLET_FORWARD_MAX_SPEED_MPS = 1.8
+MALLET_REVERSE_MAX_SPEED_MPS = 1.5
+MALLET_LATERAL_MAX_SPEED_MPS = 1.5
+MALLET_MAX_ACCELERATION_MPS2 = 7.0
+MOTOR_MAX_SPEED_MPS = 2.4
 CONTROL_DT_S = 0.01
 MAX_RELATIVE_SPEED_MPS = PUCK_MAX_SPEED_MPS + MOTOR_MAX_SPEED_MPS
 
-PLC_X_BOUNDS_MM = (-463.2, 370.5)
-PLC_Y_BOUNDS_MM = (53.7, 789.5)
-EDGE_MARGIN_M = 0.095
+# Physical PLC travel and its safe play limits, in millimeters.
+PLC_X_PHYSICAL_BOUNDS_MM = (-462.5, 462.5)
+PLC_Y_PHYSICAL_BOUNDS_MM = (-20.0, 810.0)
+PLC_X_BOUNDS_MM = (-442.5, 442.5)
+PLC_Y_BOUNDS_MM = (0.0, 790.0)
+
+# The NUC guards an additional 2 mm inside each safe PLC play limit.
+NUC_X_BOUNDS_MM = (-440.5, 440.5)
+NUC_Y_BOUNDS_MM = (2.0, 788.0)
+PLC_Y_REAR_WALL_MM = PLC_Y_PHYSICAL_BOUNDS_MM[0]
+PLC_Y_TABLE_CENTER_MM = PLC_Y_REAR_WALL_MM + TABLE_LENGTH_M * 500.0
+
+# AI length is centered on the table and increases toward the opponent.
 ROBOT_LENGTH_BOUNDS_M = (
-    -(PLC_Y_BOUNDS_MM[1] - PLC_Y_BOUNDS_MM[0]) / 1000.0 + EDGE_MARGIN_M,
-    -EDGE_MARGIN_M,
+    (NUC_Y_BOUNDS_MM[0] - PLC_Y_TABLE_CENTER_MM) / 1000.0,
+    (NUC_Y_BOUNDS_MM[1] - PLC_Y_TABLE_CENTER_MM) / 1000.0,
 )
 ROBOT_WIDTH_BOUNDS_M = (
-    -TABLE_WIDTH_M / 2.0 + EDGE_MARGIN_M,
-    TABLE_WIDTH_M / 2.0 - EDGE_MARGIN_M,
+    NUC_X_BOUNDS_MM[0] / 1000.0,
+    NUC_X_BOUNDS_MM[1] / 1000.0,
 )
+NUC_EDGE_DECEL_MPS2 = 8.0
+NUC_EDGE_LATENCY_S = 0.04
+NUC_EDGE_RECOVERY_KP = 8.0
+
+
+def apply_nuc_edge_guard(
+    pos_m: Sequence[float],
+    vel_mps: Sequence[float],
+    target_vel_mps: Sequence[float],
+) -> np.ndarray:
+    """Apply the shared NUC edge braking curve in [length, width] axes.
+
+    The target vector keeps its direction while braking. Away from an edge,
+    targets pass through unchanged. Outside the workspace, that axis receives
+    a proportional recovery command toward the active workspace.
+    """
+    position = _vector2(pos_m, "pos_m")
+    velocity = _vector2(vel_mps, "vel_mps")
+    target = _vector2(target_vel_mps, "target_vel_mps")
+    bounds = (ROBOT_LENGTH_BOUNDS_M, ROBOT_WIDTH_BOUNDS_M)
+    guarded = target.copy()
+
+    for axis, (low, high) in enumerate(bounds):
+        coordinate = float(position[axis])
+        if coordinate < low or coordinate > high:
+            limit = low if coordinate < low else high
+            error = limit - coordinate
+            guarded[axis] = NUC_EDGE_RECOVERY_KP * error
+            continue
+
+        speed = float(target[axis])
+        if speed < 0.0:
+            distance = coordinate - low
+        elif speed > 0.0:
+            distance = high - coordinate
+        else:
+            continue
+
+        if distance <= 0.0:
+            if abs(speed) > 0.0:
+                guarded[:] = 0.0
+            continue
+        braking_distance = speed * speed / (2.0 * NUC_EDGE_DECEL_MPS2)
+        latency_distance = abs(float(velocity[axis])) * NUC_EDGE_LATENCY_S
+        if distance < braking_distance + latency_distance:
+            remaining_braking_distance = max(0.0, distance - latency_distance)
+            axis_cap = float(
+                np.sqrt(2.0 * NUC_EDGE_DECEL_MPS2 * remaining_braking_distance)
+            )
+            scale = min(1.0, axis_cap / abs(speed))
+            guarded *= scale
+
+    return guarded
 
 
 def _vector2(values: Sequence[float], name: str) -> np.ndarray:
@@ -59,7 +122,10 @@ def physical_state_to_observation(
     robot_position_m: Sequence[float],
     robot_velocity_mps: Sequence[float],
 ) -> np.ndarray:
-    """Convert SI states in [length, width] axes to the shared 12D vector."""
+    """Convert SI states in [length, width] axes to the shared 12D vector.
+
+    Positive width is PLC +X: right when viewed from behind our goal.
+    """
     puck_position = _vector2(puck_position_m, "puck_position_m")
     puck_velocity = _vector2(puck_velocity_mps, "puck_velocity_mps")
     opponent_position = _vector2(opponent_position_m, "opponent_position_m")
@@ -96,7 +162,7 @@ def limit_plc_velocity_mps(vx_mps: float, vy_mps: float) -> tuple[float, float]:
     ))
     vy_limit = (
         MALLET_FORWARD_MAX_SPEED_MPS
-        if velocity[1] < 0.0
+        if velocity[1] >= 0.0
         else MALLET_REVERSE_MAX_SPEED_MPS
     )
     vy = float(np.clip(velocity[1], -vy_limit, vy_limit))
@@ -121,14 +187,14 @@ def action_to_velocity_mps(action: Sequence[float]) -> np.ndarray:
     length_speed = float(normalized_action[0]) * max_length_speed
     width_speed = float(normalized_action[1]) * MALLET_LATERAL_MAX_SPEED_MPS
 
-    plc_vx, plc_vy = limit_plc_velocity_mps(width_speed, -length_speed)
-    return np.asarray([-plc_vy, plc_vx], dtype=np.float64)
+    plc_vx, plc_vy = limit_plc_velocity_mps(width_speed, length_speed)
+    return np.asarray([plc_vy, plc_vx], dtype=np.float64)
 
 
 def action_to_plc_velocity_mm_s(action: Sequence[float]) -> tuple[float, float]:
     """Convert normalized SAC action to bounded PLC (X, Y) targets in mm/s."""
     length_speed, width_speed = action_to_velocity_mps(action)
-    return width_speed * 1000.0, -length_speed * 1000.0
+    return width_speed * 1000.0, length_speed * 1000.0
 
 
 def velocity_mps_to_action(velocity_mps: Sequence[float]) -> np.ndarray:

@@ -7,6 +7,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 import numpy as np
 
+from core.coordinate_contract import physical_state_to_observation
 from core.sim_bridge import SimBridge
 
 
@@ -119,10 +120,10 @@ def test_calibration_is_not_reset_to_full_frame_on_engine_updates():
 def test_four_point_perspective_maps_camera_corners_to_simulation_edges():
     bridge = SimBridge(sim_dt=1.0 / 60.0, invert_y=True)
     bridge.set_table_corners(
-        top_left=(30.0, 20.0),
-        top_right=(280.0, 45.0),
-        bottom_right=(250.0, 240.0),
-        bottom_left=(50.0, 220.0),
+        own_goal_left=(30.0, 20.0),
+        own_goal_right=(280.0, 45.0),
+        opponent_goal_right=(250.0, 240.0),
+        opponent_goal_left=(50.0, 220.0),
     )
 
     corners = (
@@ -141,8 +142,8 @@ def test_velocity_along_tilted_table_edge_is_rectified():
     top_left = np.asarray([30.0, 20.0])
     top_right = np.asarray([280.0, 45.0])
     bridge.set_table_corners(
-        tuple(top_left),
-        tuple(top_right),
+        (float(top_left[0]), float(top_left[1])),
+        (float(top_right[0]), float(top_right[1])),
         (250.0, 240.0),
         (50.0, 220.0),
     )
@@ -235,17 +236,17 @@ def test_plc_robot_velocity_reports_signed_axis_motion(monkeypatch):
 def _calibrated_bias_bridge(monkeypatch):
     bridge = SimBridge(invert_y=False)
     bridge.set_table_corners(
-        top_left=(0.0, 0.0),
-        top_right=(1020.0, 0.0),
-        bottom_right=(1020.0, 1940.0),
-        bottom_left=(0.0, 1940.0),
+        own_goal_left=(0.0, 0.0),
+        own_goal_right=(1020.0, 0.0),
+        opponent_goal_right=(1020.0, 1940.0),
+        opponent_goal_left=(0.0, 1940.0),
     )
     bridge.configure_physical_table_bounds()
     current_time = [1.0]
     monkeypatch.setattr("core.sim_bridge.time.monotonic", lambda: current_time[0])
-    bridge.set_robot_position_mm(-46.35, 53.7)
+    bridge.set_robot_position_mm(0.0, 790.0)
     current_time[0] += 0.1
-    bridge.set_robot_position_mm(-46.35, 53.7)
+    bridge.set_robot_position_mm(0.0, 790.0)
     return bridge, current_time
 
 
@@ -253,22 +254,22 @@ def test_mallet_bias_updates_at_rest_and_corrects_opponent_puck_state(monkeypatc
     bridge, _current_time = _calibrated_bias_bridge(monkeypatch)
     bridge.update(530.0, 990.0, 0.0, 0.0, frame_rate=30.0)
 
-    assert bridge.update_mallet_bias(520.0, 980.0)
+    assert bridge.update_mallet_bias(520.0, 1140.0)
     np.testing.assert_allclose(bridge.calibration_offset_mm, (0.5, 0.5))
 
     physical_state = bridge.get_opponent_physical_state()
     assert physical_state is not None
     puck_pos_m, _puck_vel_mps, _robot_pos_m = physical_state
-    np.testing.assert_allclose(puck_pos_m, (0.0195, 0.0195), atol=1e-6)
+    np.testing.assert_allclose(puck_pos_m, (-0.0195, 0.0195), atol=1e-6)
 
 
 def test_mallet_bias_is_frozen_at_or_above_robot_speed_threshold(monkeypatch):
     bridge, current_time = _calibrated_bias_bridge(monkeypatch)
     current_time[0] += 0.1
-    bridge.set_robot_position_mm(-43.25, 53.7)
+    bridge.set_robot_position_mm(3.1, 790.0)
 
     assert bridge.plc_robot_speed_mm_s >= 30.0
-    assert not bridge.update_mallet_bias(520.0, 980.0)
+    assert not bridge.update_mallet_bias(520.0, 1140.0)
     np.testing.assert_array_equal(bridge.calibration_offset_mm, (0.0, 0.0))
 
 
@@ -286,33 +287,29 @@ def test_robot_trim_converts_between_plc_and_table_coordinates(monkeypatch):
     bridge.set_robot_trim_mm(10.0, -5.0)
     bridge.update(510.0, 970.0, 0.0, 0.0, frame_rate=30.0)
 
-    np.testing.assert_allclose(bridge.robot_position_mm(), (-10.0, 5.0))
+    np.testing.assert_allclose(bridge.robot_position_mm(), (-10.0, -155.0))
     np.testing.assert_allclose(
         bridge.physical_target_to_plc_mm(20.0, 40.0),
-        (-16.35, 88.7),
+        (30.0, 985.0),
     )
     observation = bridge.get_observation_vector()
-    expected_robot_x = 2.0 * (-56.35 - bridge.PLC_X_BOUNDS_MM[0]) / (
-        bridge.PLC_X_BOUNDS_MM[1] - bridge.PLC_X_BOUNDS_MM[0]
-    ) - 1.0
-    expected_robot_y = 2.0 * (58.7 - bridge.PLC_Y_BOUNDS_MM[0]) / (
-        bridge.PLC_Y_BOUNDS_MM[1] - bridge.PLC_Y_BOUNDS_MM[0]
-    ) - 1.0
+    expected_robot_x = -10.0 / (bridge.PHYSICAL_TABLE_WIDTH_MM / 2.0)
+    expected_robot_y = -155.0 / (bridge.PHYSICAL_TABLE_LENGTH_MM / 2.0)
     np.testing.assert_allclose(observation[6:8], (expected_robot_x, expected_robot_y))
 
     physical_state = bridge.get_opponent_physical_state()
     assert physical_state is not None
     robot_pos_m = physical_state[2]
-    np.testing.assert_allclose(robot_pos_m, (0.005, -0.01))
+    np.testing.assert_allclose(robot_pos_m, (0.155, -0.01))
 
 
 def test_puck_trim_shifts_puck_observation_without_changing_velocity():
     bridge = SimBridge(sim_dt=1.0 / 60.0, invert_y=False)
     bridge.set_table_corners(
-        top_left=(0.0, 0.0),
-        top_right=(100.0, 0.0),
-        bottom_right=(100.0, 100.0),
-        bottom_left=(0.0, 100.0),
+        own_goal_left=(0.0, 0.0),
+        own_goal_right=(100.0, 0.0),
+        opponent_goal_right=(100.0, 100.0),
+        opponent_goal_left=(0.0, 100.0),
     )
     bridge.configure_physical_table_bounds()
     untrimmed = bridge.update(50.0, 50.0, 0.5, 0.25, frame_rate=10.0)
@@ -321,6 +318,45 @@ def test_puck_trim_shifts_puck_observation_without_changing_velocity():
 
     np.testing.assert_allclose(trimmed[:2], (10.0 / 510.0, -10.0 / 1940.0), atol=1e-6)
     np.testing.assert_allclose(trimmed[2:4], untrimmed[2:4], atol=1e-6)
+
+
+def test_physical_puck_y_and_velocity_are_reflected_without_changing_x_or_plc_pose():
+    bridge = SimBridge(invert_y=True)
+    bridge.set_table_corners(
+        own_goal_left=(0.0, 0.0),
+        own_goal_right=(1000.0, 0.0),
+        opponent_goal_right=(1000.0, 1000.0),
+        opponent_goal_left=(0.0, 1000.0),
+    )
+    bridge.configure_physical_table_bounds()
+    bridge.set_robot_position_mm(123.0, 456.0)
+
+    own_goal_8d = bridge.update(750.0, 0.0, 0.0, 10.0, frame_rate=60.0)
+    own_goal_state = bridge.get_training_physical_state()
+    assert own_goal_state is not None
+    own_goal_12d = physical_state_to_observation(*own_goal_state)
+
+    assert own_goal_8d[0] > 0.0
+    assert own_goal_8d[1] == -1.0
+    assert own_goal_8d[2] == 0.0
+    assert own_goal_8d[3] > 0.0
+    assert own_goal_12d[0] == -1.0
+    assert own_goal_12d[1] > 0.0
+    assert own_goal_12d[2] > 0.0
+
+    opponent_goal_8d = bridge.update(
+        750.0, 1000.0, 0.0, 0.0, frame_rate=60.0
+    )
+    opponent_goal_state = bridge.get_training_physical_state()
+    assert opponent_goal_state is not None
+    opponent_goal_12d = physical_state_to_observation(*opponent_goal_state)
+
+    assert opponent_goal_8d[0] == own_goal_8d[0]
+    assert opponent_goal_8d[1] == 1.0
+    np.testing.assert_allclose(opponent_goal_8d[6:8], own_goal_8d[6:8])
+    assert opponent_goal_12d[0] == 1.0
+    assert opponent_goal_12d[1] == own_goal_12d[1]
+    assert bridge.plc_robot_position_mm == (123.0, 456.0)
 
 
 def test_robot_and_puck_trims_are_clamped_to_thirty_five_millimeters():

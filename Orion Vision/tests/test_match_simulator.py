@@ -14,6 +14,7 @@ from core.match_simulator import (
     mirror_observation_for_right_player,
     mouse_position_to_world,
 )
+from core.coordinate_contract import ROBOT_LENGTH_BOUNDS_M, ROBOT_WIDTH_BOUNDS_M
 from ui.playground_dashboard import PlaygroundDashboard
 from ui.main_window import OrionMainWindow
 
@@ -22,10 +23,10 @@ def test_mouse_position_maps_into_legal_left_side_mallet_area():
     left_edge = mouse_position_to_world(10, 70, 10, 20, 200, 100)
     right_edge = mouse_position_to_world(210, 20, 10, 20, 200, 100)
 
-    assert left_edge[0] == -0.6408
-    assert right_edge[0] == -0.095
+    assert left_edge[0] == ROBOT_LENGTH_BOUNDS_M[0]
+    assert right_edge[0] == ROBOT_LENGTH_BOUNDS_M[1]
     assert np.isclose(left_edge[1], 0.0)
-    assert np.isclose(right_edge[1], 0.415)
+    assert np.isclose(right_edge[1], ROBOT_WIDTH_BOUNDS_M[1])
 
 
 def test_right_player_observation_and_action_mirroring_are_consistent():
@@ -93,7 +94,7 @@ def test_human_vs_ai_clamps_mouse_target_to_left_half(monkeypatch):
     simulator = MatchSimulator(HUMAN_VS_AI, model_b_path="right.zip", seed=7)
     simulator.set_mouse_target(0.8, 0.8)
 
-    assert simulator.mouse_target_m[0] == -0.095
+    assert simulator.mouse_target_m[0] == ROBOT_LENGTH_BOUNDS_M[1]
     assert simulator.mouse_target_m[1] < simulator.env.FIELD_WIDTH_M / 2.0
     simulator.step()
     assert simulator.env.robot_position_m[0] <= -0.15

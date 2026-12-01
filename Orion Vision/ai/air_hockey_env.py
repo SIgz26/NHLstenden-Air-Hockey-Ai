@@ -25,6 +25,7 @@ from core.coordinate_contract import (
     ROBOT_LENGTH_BOUNDS_M,
     ROBOT_WIDTH_BOUNDS_M,
     action_to_velocity_mps,
+    apply_nuc_edge_guard,
     physical_state_to_observation,
 )
 from ai.opponents.attacker import AttackerOpponent, ComplexOpponent
@@ -70,6 +71,8 @@ class AirHockeyGymEnv(gym.Env[np.ndarray, np.ndarray]):
     MALLET_RADIUS_M = CONTRACT_MALLET_RADIUS_M
     MALLET_PUCK_COLLISION_DISTANCE_M = CONTRACT_MALLET_PUCK_COLLISION_DISTANCE_M
     MALLET_MASS_KG = 0.110
+    ROBOT_LENGTH_BOUNDS_M = ROBOT_LENGTH_BOUNDS_M
+    ROBOT_WIDTH_BOUNDS_M = ROBOT_WIDTH_BOUNDS_M
     RESTITUTION = 0.85
     WALL_DAMPING = 0.90
     MAX_MALLET_ACCELERATION_MPS2 = MALLET_MAX_ACCELERATION_MPS2
@@ -203,6 +206,11 @@ class AirHockeyGymEnv(gym.Env[np.ndarray, np.ndarray]):
 
     def step(self, action: np.ndarray):
         target_velocity = action_to_velocity_mps(action)
+        target_velocity = apply_nuc_edge_guard(
+            self._robot_position,
+            self._robot_velocity,
+            target_velocity,
+        )
         applied_target_velocity = self._pending_robot_velocity.copy()
         self._pending_robot_velocity = target_velocity
 

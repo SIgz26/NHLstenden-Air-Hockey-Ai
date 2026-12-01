@@ -22,10 +22,14 @@ from core.coordinate_contract import (
     MALLET_DIAMETER_M as CONTRACT_MALLET_DIAMETER_M,
     MALLET_PUCK_COLLISION_DISTANCE_M as CONTRACT_MALLET_PUCK_COLLISION_DISTANCE_M,
     MALLET_RADIUS_M as CONTRACT_MALLET_RADIUS_M,
+    NUC_X_BOUNDS_MM as CONTRACT_NUC_X_BOUNDS_MM,
+    NUC_Y_BOUNDS_MM as CONTRACT_NUC_Y_BOUNDS_MM,
     PLC_X_BOUNDS_MM as CONTRACT_PLC_X_BOUNDS_MM,
     PLC_Y_BOUNDS_MM as CONTRACT_PLC_Y_BOUNDS_MM,
+    PLC_Y_TABLE_CENTER_MM as CONTRACT_PLC_Y_TABLE_CENTER_MM,
     PUCK_DIAMETER_M as CONTRACT_PUCK_DIAMETER_M,
     PUCK_RADIUS_M as CONTRACT_PUCK_RADIUS_M,
+    apply_nuc_edge_guard,
 )
 
 
@@ -48,6 +52,8 @@ class SimBridge:
 
     PLC_X_BOUNDS_MM = CONTRACT_PLC_X_BOUNDS_MM
     PLC_Y_BOUNDS_MM = CONTRACT_PLC_Y_BOUNDS_MM
+    NUC_X_BOUNDS_MM = CONTRACT_NUC_X_BOUNDS_MM
+    NUC_Y_BOUNDS_MM = CONTRACT_NUC_Y_BOUNDS_MM
     PHYSICAL_TABLE_LENGTH_MM = CONTRACT_FIELD_LENGTH_M * 1000.0
     PHYSICAL_TABLE_WIDTH_MM = CONTRACT_FIELD_WIDTH_M * 1000.0
     MALLET_DIAMETER_M = CONTRACT_MALLET_DIAMETER_M
@@ -56,6 +62,7 @@ class SimBridge:
     PUCK_RADIUS_M = CONTRACT_PUCK_RADIUS_M
     MALLET_PUCK_COLLISION_DISTANCE_M = CONTRACT_MALLET_PUCK_COLLISION_DISTANCE_M
     PLC_X_CENTER_MM = sum(PLC_X_BOUNDS_MM) / 2.0
+    PLC_Y_TABLE_CENTER_MM = CONTRACT_PLC_Y_TABLE_CENTER_MM
     MAX_TRIM_MM = 35.0
 
     def __init__(
@@ -175,8 +182,8 @@ class SimBridge:
             return None
         plc_x_mm, plc_y_mm = self._plc_robot_pose_mm
         return (
-            plc_x_mm + 46.35 - self.robot_trim_x_mm,
-            plc_y_mm - 53.7 - self.robot_trim_y_mm,
+            plc_x_mm - self.robot_trim_x_mm,
+            plc_y_mm - self.PLC_Y_TABLE_CENTER_MM - self.robot_trim_y_mm,
         )
 
     def physical_target_to_plc_mm(
@@ -187,9 +194,30 @@ class SimBridge:
         if not np.isfinite(target).all():
             raise ValueError("physical target coordinates must be finite")
         return (
-            float(target[0] - 46.35 + self.robot_trim_x_mm),
-            float(target[1] + 53.7 + self.robot_trim_y_mm),
+            float(target[0] + self.robot_trim_x_mm),
+            float(target[1] + self.PLC_Y_TABLE_CENTER_MM + self.robot_trim_y_mm),
         )
+
+    def guard_plc_velocity_mm_s(
+        self, vx_mm_s: float, vy_mm_s: float
+    ) -> tuple[float, float]:
+        """Guard PLC-axis velocity targets using the current corrected pose."""
+        target = np.asarray([vx_mm_s, vy_mm_s], dtype=np.float64)
+        if not np.isfinite(target).all():
+            raise ValueError("PLC velocity target must contain finite values")
+        position_mm = self.robot_position_mm()
+        if position_mm is None:
+            return float(vx_mm_s), float(vy_mm_s)
+        measured_plc_velocity = self.plc_robot_velocity_mm_s or (0.0, 0.0)
+
+        # Training [length, width] follows PLC [Y, X].
+        position_m = np.asarray([position_mm[1], position_mm[0]], dtype=np.float64) / 1000.0
+        velocity_mps = np.asarray(
+            [measured_plc_velocity[1], measured_plc_velocity[0]], dtype=np.float64
+        ) / 1000.0
+        target_mps = np.asarray([vy_mm_s, vx_mm_s], dtype=np.float64) / 1000.0
+        guarded = apply_nuc_edge_guard(position_m, velocity_mps, target_mps)
+        return float(guarded[1] * 1000.0), float(guarded[0] * 1000.0)
 
     def _refresh_observation(self) -> None:
         if self._raw_puck is not None:
@@ -199,9 +227,10 @@ class SimBridge:
     def configure_physical_table_bounds(self) -> None:
         """Map calibrated camera corners to full-table physical millimeters.
 
-        The table center is the origin; image left/right spans the full table
-        width, and image top/bottom spans its full goal-to-goal length. PLC
-        robot bounds remain separate and are only used to normalize its pose.
+        The table center is the origin. Table X is positive to the right when
+        viewed from behind our goal; table Y retains the existing longitudinal
+        convention. PLC robot bounds remain separate and are only used to
+        normalize its pose.
         """
         if self._table_corners is None:
             raise RuntimeError("Calibrate the four table corners before physical control")
@@ -355,8 +384,8 @@ class SimBridge:
         camera_x_mm, camera_y_mm = self._transform_point(*marker)
         plc_x_mm, plc_y_mm = self._plc_robot_pose_mm
         measured_offset = (
-            camera_x_mm - (plc_x_mm + 46.35),
-            camera_y_mm - (plc_y_mm - 53.7),
+            camera_x_mm - plc_x_mm,
+            camera_y_mm - (self.PLC_Y_TABLE_CENTER_MM - plc_y_mm),
         )
         alpha = 0.05
         filtered = tuple(
@@ -379,6 +408,17 @@ class SimBridge:
             point[1] - self._calibration_offset_mm[1] + self.puck_trim_y_mm,
         )
 
+    def _correct_puck_table_point(
+        self, point: tuple[float, float]
+    ) -> tuple[float, float]:
+        if not self._physical_table_calibrated:
+            return point
+        x_mm = point[0] - self._calibration_offset_mm[0] + self.puck_trim_x_mm
+        y_mm = point[1] - self._calibration_offset_mm[1]
+        y_center = (self.y_bounds[0] + self.y_bounds[1]) / 2.0
+        # Reflect only puck coordinates; PLC and other marker coordinates stay unchanged.
+        return x_mm, 2.0 * y_center - y_mm + self.puck_trim_y_mm
+
     def get_opponent_physical_state(
         self,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
@@ -397,13 +437,13 @@ class SimBridge:
             return None
 
         puck_x, puck_y, puck_vx, puck_vy, frame_rate = self._raw_puck
-        puck_point = self._correct_table_point(
+        puck_point = self._correct_puck_table_point(
             self._transform_point(puck_x, puck_y)
         )
         velocity_endpoint = self._transform_point(
             puck_x + puck_vx, puck_y + puck_vy
         )
-        velocity_endpoint = self._correct_table_point(velocity_endpoint)
+        velocity_endpoint = self._correct_puck_table_point(velocity_endpoint)
         rectified_vx = velocity_endpoint[0] - puck_point[0]
         rectified_vy = velocity_endpoint[1] - puck_point[1]
 
@@ -424,11 +464,13 @@ class SimBridge:
         robot_x_mm, robot_y_mm = self._plc_robot_pose_mm
         robot_x_mm = float(np.clip(robot_x_mm, plc_x_min, plc_x_max))
         robot_y_mm = float(np.clip(robot_y_mm, plc_y_min, plc_y_max))
-        robot_table_x_mm = robot_x_mm + 46.35 - self.robot_trim_x_mm
-        robot_table_y_mm = robot_y_mm - 53.7 - self.robot_trim_y_mm
+        robot_table_x_mm = robot_x_mm - self.robot_trim_x_mm
+        robot_table_y_mm = (
+            robot_y_mm - self.PLC_Y_TABLE_CENTER_MM - self.robot_trim_y_mm
+        )
         robot_pos_m = np.asarray(
             [
-                robot_table_y_mm / 1000.0,
+                -robot_table_y_mm / 1000.0,
                 robot_table_x_mm / 1000.0,
             ],
             dtype=np.float64,
@@ -445,10 +487,10 @@ class SimBridge:
         puck_state = self.get_opponent_physical_state()
         if puck_state is None:
             puck_x, puck_y, puck_vx, puck_vy, frame_rate = self._raw_puck
-            puck_point = self._correct_table_point(
+            puck_point = self._correct_puck_table_point(
                 self._transform_point(puck_x, puck_y)
             )
-            velocity_endpoint = self._correct_table_point(
+            velocity_endpoint = self._correct_puck_table_point(
                 self._transform_point(puck_x + puck_vx, puck_y + puck_vy)
             )
             puck_position = np.asarray(
@@ -500,7 +542,7 @@ class SimBridge:
             )
         else:
             robot_position = np.asarray(
-                [-robot_position_mm[1] / 1000.0, robot_position_mm[0] / 1000.0],
+                [robot_position_mm[1] / 1000.0, robot_position_mm[0] / 1000.0],
                 dtype=np.float64,
             )
 
@@ -509,7 +551,7 @@ class SimBridge:
             np.asarray([0.0, 0.0], dtype=np.float64)
             if plc_velocity is None
             else np.asarray(
-                [-plc_velocity[1] / 1000.0, plc_velocity[0] / 1000.0],
+                [plc_velocity[1] / 1000.0, plc_velocity[0] / 1000.0],
                 dtype=np.float64,
             )
         )
@@ -538,33 +580,45 @@ class SimBridge:
 
     def set_table_corners(
         self,
-        top_left: tuple[float, float],
-        top_right: tuple[float, float],
-        bottom_right: tuple[float, float],
-        bottom_left: tuple[float, float],
+        own_goal_left: tuple[float, float],
+        own_goal_right: tuple[float, float],
+        opponent_goal_right: tuple[float, float],
+        opponent_goal_left: tuple[float, float],
     ) -> None:
-        """Rectify four camera-space table corners to an axis-aligned table.
+        """Map physical table corners into the PLC-aligned table coordinates.
 
-        Points must be supplied in clockwise order starting at the image's
-        top-left. When explicit table bounds have not been set, the output
-        rectangle is sized from the average opposing edge lengths. If table
-        bounds are already configured, they define the output rectangle.
+        Source points must be supplied in this physical order: own-goal left
+        (X-), own-goal right (X+), opponent-goal right (X+), opponent-goal
+        left (X-), with left/right viewed from behind our goal. This semantic
+        order works regardless of camera rotation or mirroring. When explicit
+        table bounds have not been set, the output rectangle is sized from the
+        average opposing edge lengths. If table bounds are already configured,
+        they define the output rectangle.
 
         Args:
-            top_left: Camera pixel coordinate of the table's top-left corner.
-            top_right: Camera pixel coordinate of the table's top-right corner.
-            bottom_right: Camera pixel coordinate of the table's bottom-right corner.
-            bottom_left: Camera pixel coordinate of the table's bottom-left corner.
+            own_goal_left: Camera pixel coordinate at the own goal's X- corner.
+            own_goal_right: Camera pixel coordinate at the own goal's X+ corner.
+            opponent_goal_right: Camera pixel coordinate at the opponent goal's X+ corner.
+            opponent_goal_left: Camera pixel coordinate at the opponent goal's X- corner.
         """
         source = np.asarray(
-            [top_left, top_right, bottom_right, bottom_left], dtype=np.float32
+            [
+                own_goal_left,
+                own_goal_right,
+                opponent_goal_right,
+                opponent_goal_left,
+            ],
+            dtype=np.float32,
         )
         if source.shape != (4, 2) or not np.isfinite(source).all():
             raise ValueError("table corners must be four finite (x, y) points")
         if abs(float(cv2.contourArea(source))) < 1.0:
             raise ValueError("table corners must form a non-degenerate quadrilateral")
         if not cv2.isContourConvex(source.reshape((-1, 1, 2))):
-            raise ValueError("table corners must form a convex quadrilateral in TL, TR, BR, BL order")
+            raise ValueError(
+                "table corners must form a convex quadrilateral in "
+                "own-left, own-right, opponent-right, opponent-left order"
+            )
 
         if not self._table_bounds_explicit:
             top_width = float(np.linalg.norm(source[1] - source[0]))
@@ -596,7 +650,7 @@ class SimBridge:
         tuple[float, float], tuple[float, float],
         tuple[float, float], tuple[float, float],
     ] | None:
-        """Return calibrated source-image corners clockwise from top-left."""
+        """Return calibrated corners in physical own-left, own-right, opponent-right, opponent-left order."""
         return self._table_corners
 
     def reset_table_corners(
@@ -730,10 +784,10 @@ class SimBridge:
             return self._observation.copy()
 
         puck_x, puck_y, puck_vx, puck_vy, frame_rate = self._raw_puck
-        puck_rectified = self._correct_table_point(
+        puck_rectified = self._correct_puck_table_point(
             self._transform_point(puck_x, puck_y)
         )
-        velocity_endpoint = self._correct_table_point(
+        velocity_endpoint = self._correct_puck_table_point(
             self._transform_point(puck_x + puck_vx, puck_y + puck_vy)
         )
         rectified_vx = velocity_endpoint[0] - puck_rectified[0]
@@ -747,13 +801,13 @@ class SimBridge:
         if self._plc_robot_pose_mm is not None and self._physical_table_calibrated:
             robot_x_mm, robot_y_mm = self._plc_robot_pose_mm
             robot_x_norm = self._normalize(
-                robot_x_mm - self.robot_trim_x_mm, self.PLC_X_BOUNDS_MM
+                robot_x_mm - self.robot_trim_x_mm,
+                (-self.PHYSICAL_TABLE_WIDTH_MM / 2.0, self.PHYSICAL_TABLE_WIDTH_MM / 2.0),
             )
             robot_y_norm = self._normalize(
-                robot_y_mm - self.robot_trim_y_mm, self.PLC_Y_BOUNDS_MM
+                robot_y_mm - self.PLC_Y_TABLE_CENTER_MM - self.robot_trim_y_mm,
+                (-self.PHYSICAL_TABLE_LENGTH_MM / 2.0, self.PHYSICAL_TABLE_LENGTH_MM / 2.0),
             )
-            if self.invert_y:
-                robot_y_norm = -robot_y_norm
         else:
             robot_x_norm, robot_y_norm = self._normalize_optional(self._robot_xy)
 

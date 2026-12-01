@@ -17,7 +17,7 @@ class AttackerOpponent(BaseOpponent):
             target_y = float(np.clip(puck_y, -0.28, 0.28))
 
         target = np.asarray([target_x, target_y], dtype=np.float64)
-        desired_velocity = np.clip((target - opponent_pos) / 0.10, -2.5, 2.5)
+        desired_velocity = np.clip((target - opponent_pos) / 0.05, -2.5, 2.5)
         return desired_velocity
 
 import numpy as np

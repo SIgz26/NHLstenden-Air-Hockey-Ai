@@ -28,6 +28,8 @@ HOMED_NODE = f"ns=4;s={GVL_MACHINE_PREFIX}bHomed"
 TRACKING_NODE = f"ns=4;s={GVL_MACHINE_PREFIX}bTracking"
 ERROR_NODE = f"ns=4;s={GVL_MACHINE_PREFIX}bError"
 STATE_TEXT_NODE = f"ns=4;s={GVL_MACHINE_PREFIX}sStateText"
+PLC_STATE_NODE = f"ns=4;s={GVL_MACHINE_PREFIX}nState"
+HOMING_STEP_NODE = f"ns=4;s={GVL_MACHINE_PREFIX}nHomingStep"
 TARGET_VX_NODE = f"ns=4;s={NODE_PREFIX}rTargetVx"
 TARGET_VY_NODE = f"ns=4;s={NODE_PREFIX}rTargetVy"
 
@@ -37,6 +39,7 @@ MAX_FORWARD_SPEED_MM_S = MALLET_FORWARD_MAX_SPEED_MPS * 1000.0
 MAX_MOTOR_SPEED_MM_S = MOTOR_MAX_SPEED_MPS * 1000.0
 MAX_VISION_SEQUENCE = 0xFFFFFFFF
 WRITE_INTERVAL_S = 0.01
+PLC_WRITE_BLOCKED_STATES = frozenset({0, 10, 20, 25, 60, 90})
 
 
 def limit_velocity(vx_mm_s: float, vy_mm_s: float) -> tuple[float, float]:
@@ -55,7 +58,7 @@ class OpcUaWorker(QThread):
     error_occurred = pyqtSignal(str)
     plc_pose_updated = pyqtSignal(float, float)
     plc_pose_validity_updated = pyqtSignal(bool)
-    plc_status_updated = pyqtSignal(bool, bool, bool, str)
+    plc_status_updated = pyqtSignal(bool, bool, bool, str, object)
     zero_written = pyqtSignal(object)
     cycle_metrics_updated = pyqtSignal(float, float)
 
@@ -73,9 +76,12 @@ class OpcUaWorker(QThread):
         self._mailbox_lock = threading.Lock()
         self._target_velocity = (0.0, 0.0)
         self._target_revision = 0
+        self._motion_enabled = False
+        self._zero_pending = False
         self._stop_requested = threading.Event()
         self._seq = 0
         self._pose_error_reported = False
+        self._state_error_reported = False
         self._roundtrip_samples_ms: deque[float] = deque(maxlen=50)
         self._loop_period_samples_s: deque[float] = deque(maxlen=50)
         self._last_cycle_start: float | None = None
@@ -91,13 +97,28 @@ class OpcUaWorker(QThread):
             self._target_revision = (self._target_revision + 1) & 0x7FFFFFFF
             return self._target_revision
 
+    def set_motion_enabled(self, enabled: bool) -> int:
+        """Enable setpoint writes, or queue one safe zero before disabling."""
+        enabled = bool(enabled)
+        with self._mailbox_lock:
+            was_enabled = self._motion_enabled
+            self._motion_enabled = enabled
+            self._target_velocity = (0.0, 0.0)
+            if enabled:
+                self._zero_pending = False
+            elif was_enabled:
+                self._zero_pending = True
+            if was_enabled != enabled:
+                self._target_revision = (self._target_revision + 1) & 0x7FFFFFFF
+            return self._target_revision
+
     @property
     def accepting_commands(self) -> bool:
         return not self._stop_requested.is_set()
 
     def stop(self) -> None:
-        """Request a final zero write and orderly worker shutdown."""
-        self.set_target_velocity(0.0, 0.0)
+        """Request zero output when safe and orderly worker shutdown."""
+        self.set_motion_enabled(False)
         self._stop_requested.set()
 
     def run(self) -> None:
@@ -132,6 +153,7 @@ class OpcUaWorker(QThread):
         node_tracking = client.get_node(TRACKING_NODE)
         node_error = client.get_node(ERROR_NODE)
         node_state_text = client.get_node(STATE_TEXT_NODE)
+        node_state = client.get_node(PLC_STATE_NODE)
         write_nodes = [node_vx, node_vy, node_seq]
         read_nodes = [
             node_pose_x,
@@ -156,49 +178,27 @@ class OpcUaWorker(QThread):
                         self._loop_period_samples_s
                     )
                 self._last_cycle_start = cycle_start
-                with self._mailbox_lock:
-                    vx, vy = self._target_velocity
-                    revision = self._target_revision
-                requested_zero = vx == 0.0 and vy == 0.0
-                if first_cycle:
-                    vx = vy = 0.0
-                    first_cycle = False
-                self._seq = (self._seq % MAX_VISION_SEQUENCE) + 1
                 roundtrip_start = loop.time()
-                await asyncio.wait_for(
-                    client.write_values(
-                        write_nodes,
-                        [
-                            ua.Variant(float(vx), ua.VariantType.Float),
-                            ua.Variant(float(vy), ua.VariantType.Float),
-                            ua.Variant(int(self._seq), ua.VariantType.UInt32),
-                        ],
-                    ),
-                    timeout=1.0,
-                )
-                if requested_zero:
-                    self.zero_written.emit(revision)
-
+                plc_state = None
                 try:
-                    values = await asyncio.wait_for(
-                        client.read_values(read_nodes),
+                    values, numeric_state = await asyncio.wait_for(
+                        asyncio.gather(
+                            client.read_values(read_nodes),
+                            self._read_numeric_state(node_state),
+                        ),
                         timeout=1.0,
                     )
                     plc_state = self._read_plc_state(values)
                 except Exception as exc:
                     if not self._pose_error_reported:
                         self.error_occurred.emit(
-                            "OPC UA machine pose read failed "
+                            "OPC UA machine status read failed "
                             f"({self.pose_x_node_id}, {self.pose_y_node_id}): {exc}"
                         )
                         self._pose_error_reported = True
+                    with self._mailbox_lock:
+                        self._target_velocity = (0.0, 0.0)
                 else:
-                    roundtrip_ms = (loop.time() - roundtrip_start) * 1000.0
-                    self._roundtrip_samples_ms.append(roundtrip_ms)
-                    self.roundtrip_ms_avg = float(
-                        sum(self._roundtrip_samples_ms)
-                        / len(self._roundtrip_samples_ms)
-                    )
                     (
                         pose_x,
                         pose_y,
@@ -209,12 +209,69 @@ class OpcUaWorker(QThread):
                         state_text,
                     ) = plc_state
                     self._pose_error_reported = False
+                    writes_allowed = self._commands_allowed(
+                        numeric_state, homed, has_error
+                    )
                     self.plc_status_updated.emit(
-                        homed, tracking, has_error, state_text
+                        homed, tracking, has_error, state_text, numeric_state
                     )
                     self.plc_pose_validity_updated.emit(pose_valid)
                     if pose_valid:
                         self.plc_pose_updated.emit(pose_x, pose_y)
+
+                    should_write = False
+                    disable_zero = False
+                    with self._mailbox_lock:
+                        if not writes_allowed:
+                            self._target_velocity = (0.0, 0.0)
+                            self._motion_enabled = False
+                            self._zero_pending = False
+                        elif self._motion_enabled:
+                            vx, vy = self._target_velocity
+                            revision = self._target_revision
+                            should_write = True
+                        elif self._zero_pending:
+                            vx = vy = 0.0
+                            revision = self._target_revision
+                            should_write = True
+                            disable_zero = True
+
+                    if should_write and not self._stop_requested.is_set():
+                        requested_zero = vx == 0.0 and vy == 0.0
+                        if first_cycle and not disable_zero:
+                            vx = vy = 0.0
+                            first_cycle = False
+                        self._seq = (self._seq % MAX_VISION_SEQUENCE) + 1
+                        await asyncio.wait_for(
+                            client.write_values(
+                                write_nodes,
+                                [
+                                    ua.Variant(float(vx), ua.VariantType.Float),
+                                    ua.Variant(float(vy), ua.VariantType.Float),
+                                    ua.Variant(int(self._seq), ua.VariantType.UInt32),
+                                ],
+                            ),
+                            timeout=1.0,
+                        )
+                        if disable_zero:
+                            with self._mailbox_lock:
+                                if (
+                                    self._zero_pending
+                                    and not self._motion_enabled
+                                    and self._target_revision == revision
+                                ):
+                                    self._zero_pending = False
+                            self.zero_written.emit(revision)
+                        elif requested_zero:
+                            self.zero_written.emit(revision)
+
+                if plc_state is not None:
+                    roundtrip_ms = (loop.time() - roundtrip_start) * 1000.0
+                    self._roundtrip_samples_ms.append(roundtrip_ms)
+                    self.roundtrip_ms_avg = float(
+                        sum(self._roundtrip_samples_ms)
+                        / len(self._roundtrip_samples_ms)
+                    )
 
                 now = loop.time()
                 if now - self._last_metrics_emit >= 1.0 and self._roundtrip_samples_ms:
@@ -229,21 +286,77 @@ class OpcUaWorker(QThread):
                 if remaining > 0.0 and not self._stop_requested.is_set():
                     await asyncio.sleep(remaining)
         finally:
-            self._seq = (self._seq % MAX_VISION_SEQUENCE) + 1
             try:
-                await asyncio.wait_for(
-                    client.write_values(
-                        write_nodes,
-                        [
-                            ua.Variant(0.0, ua.VariantType.Float),
-                            ua.Variant(0.0, ua.VariantType.Float),
-                            ua.Variant(int(self._seq), ua.VariantType.UInt32),
-                        ],
-                    ),
+                homed, _tracking, has_error = await asyncio.wait_for(
+                    client.read_values([node_homed, node_tracking, node_error]),
                     timeout=1.0,
                 )
+                numeric_state = await self._read_numeric_state(node_state)
+                with self._mailbox_lock:
+                    final_zero_needed = self._motion_enabled or self._zero_pending
+                    final_revision = self._target_revision
+                    self._motion_enabled = False
+                    self._zero_pending = False
+                    self._target_velocity = (0.0, 0.0)
+                if final_zero_needed and self._commands_allowed(
+                    numeric_state, bool(homed), bool(has_error)
+                ):
+                    self._seq = (self._seq % MAX_VISION_SEQUENCE) + 1
+                    await asyncio.wait_for(
+                        client.write_values(
+                            write_nodes,
+                            [
+                                ua.Variant(0.0, ua.VariantType.Float),
+                                ua.Variant(0.0, ua.VariantType.Float),
+                                ua.Variant(int(self._seq), ua.VariantType.UInt32),
+                            ],
+                        ),
+                        timeout=1.0,
+                    )
+                    self.zero_written.emit(final_revision)
             except Exception as exc:
-                self.error_occurred.emit(f"OPC UA final zero write failed: {exc}")
+                self.error_occurred.emit(
+                    f"OPC UA final zero write skipped; PLC safety state "
+                    f"could not be read: {exc}"
+                )
+
+    async def _read_numeric_state(self, node_state) -> int | None:
+        try:
+            value = await asyncio.wait_for(node_state.read_value(), timeout=1.0)
+            numeric_state = self._parse_numeric_state(value)
+        except Exception as exc:
+            if not self._state_error_reported:
+                self.error_occurred.emit(
+                    "PLC nState unavailable; command writes use the fail-safe "
+                    f"bHomed/bError gate: {exc}"
+                )
+                self._state_error_reported = True
+            return None
+        self._state_error_reported = False
+        return numeric_state
+
+    @staticmethod
+    def _parse_numeric_state(value: object) -> int:
+        if isinstance(value, bool):
+            raise TypeError("PLC nState must be an integer")
+        numeric_state = int(value)
+        if numeric_state != value:
+            raise ValueError(f"PLC nState is not integral: {value!r}")
+        return numeric_state
+
+    @staticmethod
+    def _commands_allowed(
+        numeric_state: int | None,
+        homed: bool,
+        has_error: bool,
+    ) -> bool:
+        if not homed or has_error:
+            return False
+        if numeric_state is None:
+            return True
+        if numeric_state in PLC_WRITE_BLOCKED_STATES:
+            return False
+        return numeric_state in {30, 40}
 
     @staticmethod
     def _read_plc_state(

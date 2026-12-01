@@ -60,10 +60,10 @@ def test_controller_predicts_without_gradients():
 def test_worker_runs_approximately_at_100_hz_and_calls_action_sink():
     bridge = SimBridge()
     bridge.set_table_corners(
-        top_left=(0.0, 0.0),
-        top_right=(1000.0, 0.0),
-        bottom_right=(1000.0, 800.0),
-        bottom_left=(0.0, 800.0),
+        own_goal_left=(0.0, 0.0),
+        own_goal_right=(1000.0, 0.0),
+        opponent_goal_right=(1000.0, 800.0),
+        opponent_goal_left=(0.0, 800.0),
     )
     bridge.configure_physical_table_bounds()
     bridge.update_from_engine(
@@ -95,23 +95,23 @@ def test_worker_runs_approximately_at_100_hz_and_calls_action_sink():
     assert len(sent_actions) == worker.completed_steps
     assert sent_actions
     np.testing.assert_allclose(
-        sent_actions[-1], (85.0, -100.0), atol=1e-5
+        sent_actions[-1], (150.0, 180.0), atol=1e-5
     )
 
 
 def test_worker_applies_asymmetric_plc_speed_limits():
-    assert SACAgentWorker._to_plc_velocity(1.0, 0.0) == (0.0, -1000.0)
-    assert SACAgentWorker._to_plc_velocity(-1.0, 0.0) == (0.0, 850.0)
-    assert SACAgentWorker._to_plc_velocity(0.0, 1.0) == (850.0, 0.0)
+    assert SACAgentWorker._to_plc_velocity(1.0, 0.0) == (0.0, 1800.0)
+    assert SACAgentWorker._to_plc_velocity(-1.0, 0.0) == (0.0, -1500.0)
+    assert SACAgentWorker._to_plc_velocity(0.0, 1.0) == (1500.0, 0.0)
 
 
 def test_controller_reorders_calibrated_live_axes_for_training_policy():
     bridge = SimBridge()
     bridge.set_table_corners(
-        top_left=(0.0, 0.0),
-        top_right=(1000.0, 0.0),
-        bottom_right=(1000.0, 800.0),
-        bottom_left=(0.0, 800.0),
+        own_goal_left=(0.0, 0.0),
+        own_goal_right=(1000.0, 0.0),
+        opponent_goal_right=(1000.0, 800.0),
+        opponent_goal_left=(0.0, 800.0),
     )
     bridge.configure_physical_table_bounds()
     bridge.update_from_engine(
@@ -136,7 +136,7 @@ def test_controller_reorders_calibrated_live_axes_for_training_policy():
 
     np.testing.assert_allclose(
         model.last_observation[[0, 1, 4, 5, 6, 7]],
-        [0.5, -0.5, 0.75, -0.8, -0.5, 0.5],
+        [-0.5, -0.5, 0.75, -0.8, -0.5, 0.5],
         atol=1e-6,
     )
 
@@ -144,10 +144,10 @@ def test_controller_reorders_calibrated_live_axes_for_training_policy():
 def test_training_and_live_bridge_share_exact_physical_observation_and_action(monkeypatch):
     bridge = SimBridge(invert_y=True)
     bridge.set_table_corners(
-        top_left=(0.0, 0.0),
-        top_right=(1020.0, 0.0),
-        bottom_right=(1020.0, 1940.0),
-        bottom_left=(0.0, 1940.0),
+        own_goal_left=(0.0, 0.0),
+        own_goal_right=(1020.0, 0.0),
+        opponent_goal_right=(1020.0, 1940.0),
+        opponent_goal_left=(0.0, 1940.0),
     )
     bridge.configure_physical_table_bounds()
     now = [5.0]
@@ -171,11 +171,11 @@ def test_training_and_live_bridge_share_exact_physical_observation_and_action(mo
     puck_position, puck_velocity, opponent_position, robot_position, robot_velocity = (
         physical_state
     )
-    np.testing.assert_allclose(puck_position, (-0.3, 0.1), atol=1e-6)
-    np.testing.assert_allclose(puck_velocity, (-0.04, 0.03), atol=1e-6)
+    np.testing.assert_allclose(puck_position, (0.3, 0.1), atol=1e-6)
+    np.testing.assert_allclose(puck_velocity, (0.04, 0.03), atol=1e-6)
     np.testing.assert_allclose(opponent_position, (0.67, 0.19), atol=1e-6)
-    np.testing.assert_allclose(robot_position, (-0.5, 0.15), atol=1e-6)
-    np.testing.assert_allclose(robot_velocity, (-0.2, 0.1), atol=1e-6)
+    np.testing.assert_allclose(robot_position, (-0.3963, 0.10365), atol=1e-6)
+    np.testing.assert_allclose(robot_velocity, (0.2, 0.1), atol=1e-6)
 
     env = AirHockeyGymEnv(opponent_type="none")
     env._puck_position[:] = puck_position
@@ -192,12 +192,20 @@ def test_training_and_live_bridge_share_exact_physical_observation_and_action(mo
         bridge.get_observation_vector()
     )
     np.testing.assert_array_equal(live_observation, expected_observation)
+    np.testing.assert_allclose(
+        live_observation[6:8],
+        [
+            robot_position[0] / (AirHockeyGymEnv.FIELD_LENGTH_M / 2.0),
+            robot_position[1] / (AirHockeyGymEnv.FIELD_WIDTH_M / 2.0),
+        ],
+        atol=1e-6,
+    )
 
     action = np.asarray([0.6, -0.4], dtype=np.float32)
     training_velocity = action_to_velocity_mps(action)
     plc_vx_mm_s, plc_vy_mm_s = SACAgentWorker._to_plc_velocity(*action)
     live_physical_velocity = np.asarray(
-        [-plc_vy_mm_s, plc_vx_mm_s], dtype=np.float64
+        [plc_vy_mm_s, plc_vx_mm_s], dtype=np.float64
     ) / 1000.0
     np.testing.assert_allclose(live_physical_velocity, training_velocity, atol=1e-7)
     env.close()
@@ -283,10 +291,10 @@ print(f"valid two-dimensional action: {{action}}")
 
 trained_bridge = SimBridge()
 trained_bridge.set_table_corners(
-    top_left=(0.0, 0.0),
-    top_right=(1000.0, 0.0),
-    bottom_right=(1000.0, 800.0),
-    bottom_left=(0.0, 800.0),
+    own_goal_left=(0.0, 0.0),
+    own_goal_right=(1000.0, 0.0),
+    opponent_goal_right=(1000.0, 800.0),
+    opponent_goal_left=(0.0, 800.0),
 )
 trained_bridge.configure_physical_table_bounds()
 trained_bridge.update(500.0, 524.0, 0.0, 15.0, frame_rate=30.0)
@@ -310,19 +318,19 @@ assert model_observation.shape == (12,)
 np.testing.assert_allclose(
     model_observation,
     [
-        -0.31, 0.0, -0.21825, 0.0,
-        0.72, 0.0, -0.20237114, 0.09088235,
-        -0.05381444, -0.04544118, -0.181875, 0.0,
+        0.31, 0.0, 0.21825, 0.0,
+        0.72, 0.0, -0.721649, 0.0,
+        0.51582473, 0.0, 0.14746621, 0.0,
     ],
     atol=1e-5,
 )
 assert np.isfinite(trained_action).all()
-assert trained_action[0] < 0.0
+assert trained_action[0] > 0.0
 plc_velocity = SACAgentWorker._to_plc_velocity(*trained_action)
 assert plc_velocity[1] > 0.0
 print(
-    "12D model inference OK; incoming puck and mallet both move toward "
-    f"our goal: action={{trained_action}}, PLC velocity={{plc_velocity}}"
+    "12D model inference OK; positive length action moves toward opponent: "
+    f"opponent: action={{trained_action}}, PLC velocity={{plc_velocity}}"
 )
 """
     child_env = os.environ.copy()

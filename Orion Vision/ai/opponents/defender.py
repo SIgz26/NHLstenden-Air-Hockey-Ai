@@ -10,5 +10,5 @@ class DefenderOpponent(BaseOpponent):
             [half_length * 0.72, float(np.clip(puck_pos[1], -0.28, 0.28))],
             dtype=np.float64,
         )
-        desired_velocity = np.clip((target - opponent_pos) / 0.25, -1.5, 1.5)
+        desired_velocity = np.clip((target - opponent_pos) / 0.10, -1.5, 1.5)
         return desired_velocity

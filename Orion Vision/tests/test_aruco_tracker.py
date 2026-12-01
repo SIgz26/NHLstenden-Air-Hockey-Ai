@@ -46,10 +46,10 @@ def test_unknown_ids_are_ignored_and_missing_markers_return_none():
 def test_marker_positions_are_perspective_transformed_into_bridge_vector():
     bridge = SimBridge()
     bridge.set_table_corners(
-        top_left=(50.0, 50.0),
-        top_right=(450.0, 70.0),
-        bottom_right=(430.0, 270.0),
-        bottom_left=(70.0, 250.0),
+        own_goal_left=(50.0, 50.0),
+        own_goal_right=(450.0, 70.0),
+        opponent_goal_right=(430.0, 270.0),
+        opponent_goal_left=(70.0, 250.0),
     )
     bridge.update(250.0, 160.0, 0.0, 0.0, frame_rate=60.0)
 

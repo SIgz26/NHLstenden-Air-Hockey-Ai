@@ -1,57 +1,89 @@
-# Orion Vision — Coördinaten- en Assenstelsel Referentie
+# Orion Vision — Coördinaten- en assenstelsel
 
-## 1. Fysieke Werkelijkheid & CODESYS PLC (Single Source of Truth)
-- **Eenheden:** Posities in `mm` (`GVL_Machine.pose.rX`, `pose.rY`), snelheden in `mm/s` (`GVL.rTargetVx`, `GVL.rTargetVy`).
-- **As X (Breedte / Zijkant-naar-zijkant):**
-  - Fysiek bereik (`GVL_Kin`): `-513.2 mm` tot `+420.5 mm`
-  - Veilig PLC-bereik: **`-463.2 mm` tot `+370.5 mm`** (span `833.7 mm`, tafelmidden op `X = -46.35 mm`)
-  - Richting: Positieve `Vx` verhoogt `X`.
-- **As Y (Diepte / Goal-naar-goal):**
-  - Fysiek bereik (`GVL_Kin`): `3.7 mm` (vooraanslag bij middenlijn) tot `839.5 mm` (achteraanslag bij eigen robotdoel)
-  - Veilig PLC-bereik: **`53.7 mm` (voorgrens / middenlijn)** tot **`789.5 mm` (eigen robotdoel)** (span `735.8 mm`)
-  - Richting: Positieve `Vy` beweegt richting eigen doel (`789.5 mm`); **negatieve `Vy` beweegt naar voren** het veld in (`53.7 mm`).
-- **H-brug Kinematica & Dynamiek (`GVL_Kin` / `FB_CoupleHBot`):**
-  - `X = (A + B) / 2`, `Y = (B - A) / 2` (geen motor-as-inversie).
-  - **Asymmetrische snelheidslimieten:**
-    - Voorwaarts (`rTargetVy < 0`, richting middenlijn `rFieldYMin = 53.7 mm`): maximaal **`1000.0 mm/s`** (`1.0 m/s`).
-    - Achterwaarts (`rTargetVy > 0`, richting eigen doel `789.5 mm`) en zijwaarts (`rTargetVx`): maximaal **`850.0 mm/s`** (`0.85 m/s`).
-    - Gezamenlijke motorlimiet: `rVelMaxMotor = 1000.0` as-eenheden/s met proportionele vectorbegrenzing (richting blijft behouden).
-    - Versnelling/vertraging: `rAccMotor = 2800.0 mm/s²`, `rDecMotor = 4200.0 mm/s²`, `rJerkMotor = 45000.0 mm/s³`.
-  - **Randdemping (`rEdgeMargin = 95.0 mm`):**
-    - Negatieve Y-grens (`rFieldYMin = 53.7 mm`): lineaire snelheidsafbouw vanaf **`360.0 mm`** tot `0 mm/s` op **`95.0 mm`** vóór `rFieldYMin`.
-    - Overige grenzen (`rFieldYMax`, `rFieldXMin`, `rFieldXMax`): lineaire snelheidsafbouw vanaf **`250.0 mm`** tot `0 mm/s` op **`95.0 mm`** vóór de veldgrens.
+## PLC- en NUC-coördinaten
 
-## 2. Volledige Tafel vs. Robot Werkgebied (Python / Camera / AI)
-- **Volledige fysieke tafel (Camera 4-punts kalibratie & Puck):** `1940 mm` (lengte goal-to-goal) × `1020 mm` (breedte side-to-side), met middenlijn op `0 mm`.
-- **Mallet:** diameter `95.0 mm`, straal `47.5 mm`.
-- **Puck:** diameter `73.0 mm`, straal `36.5 mm`; contactafstand hart-op-hart `84.0 mm`.
-- De gedeelde SI- en mm-constanten staan in `Orion Vision/core/coordinate_contract.py`; zie ook [de fysieke coördinatenreferentie](docs/coordinate_reference.md).
-- **4-punts Camerahomografie volgorde (`TL, TR, BR, BL`):**
-  - `1 (TL)`: Tegenstander-kant, zijwand `X_min` (`-510 mm, -970 mm`)
-  - `2 (TR)`: Tegenstander-kant, zijwand `X_max` (`+510 mm, -970 mm`)
-  - `3 (BR)`: Eigen robot-kant, zijwand `X_max` (`+510 mm, +970 mm`)
-  - `4 (BL)`: Eigen robot-kant, zijwand `X_min` (`-510 mm, +970 mm`)
-- **Robot werkgebied:** Beslaat uitsluitend de eigen tafelhelft van `Y = 789.5 mm` (eigen doel) tot `Y = 53.7 mm` (middenlijn).
+De PLC is leidend. Posities zijn millimeters (`GVL_Machine.pose.rX/rY`) en
+doelsnelheden zijn millimeters per seconde (`rTargetVx/rTargetVy`). De
+coördinaten worden bekeken vanaf achter het eigen robotdoel.
 
-## 3. Gedeeld RL-contract (`core/coordinate_contract.py`)
-- Alle fysieke toestanden gebruiken SI-eenheden en `[lengte, breedte]`-volgorde.
-- De trainingslengte-as is positief naar de tegenstander; de robot speelt op negatieve lengte. PLC-Y is positief naar het eigen doel, dus `training_length = -(PLC-Y - 53.7 mm)`.
-- Training- en live tafelafmetingen zijn identiek: `1.94 m` lang × `1.02 m` breed.
-- Het actieve robotgebied met `95 mm` randmarge is lengte `[-0.6408, -0.095] m` en breedte `[-0.415, +0.415] m`.
+| As | Positieve richting | Fysieke aanslagen | Veilige PLC-speellimieten |
+| --- | --- | --- | --- |
+| X (breedte) | Naar rechts | `-462.5` tot `+462.5` mm | `-442.5` tot `+442.5` mm |
+| Y (lengte) | Naar voren, richting tegenstander | `-20.0` tot `+810.0` mm | `0.0` tot `+790.0` mm |
 
-### Observatie (12D, `[-1, 1]`)
-`air_hockey_env.py` en de 8D SimBridge-adapter gebruiken dezelfde functie `physical_state_to_observation`:
-1. `[0:2]` puckpositie `[lengte, breedte]`, gedeeld door de halve veldafmetingen.
-2. `[2:4]` pucksnelheid `[lengte, breedte]`, gedeeld door `5.0 m/s`.
-3. `[4:6]` tegenstanderpositie, gedeeld door de halve veldafmetingen; zonder marker staat de tegenstander op `(0.36 * veldlengte, 0)`.
-4. `[6:8]` robotpositie, gedeeld door de halve veldafmetingen.
-5. `[8:10]` puckpositie minus robotpositie, gedeeld door de volledige veldafmetingen.
-6. `[10:12]` puck- minus robotsnelheid, gedeeld door `6.0 m/s`.
+`X = 0` is het midden van de breedte. `Y = -20 mm` is de fysieke achterwand;
+de positieve Y-as wijst naar voren. Na homing is het doel `X = 0, Y = 395 mm`.
+De NUC gebruikt voor edge-guarding nog 2 mm extra marge binnen de veilige
+PLC-speellimieten: X `[-440.5, +440.5]` mm en Y `[2.0, 788.0]` mm. De
+NUC-edge-deceleratie is `8000 mm/s²` (`8.0 m/s²`); de PLC bewaakt met
+`6000 mm/s²` (`6.0 m/s²`).
 
-SimBridge levert voor de SAC-adapter SI-posities/snelheden uit de gekalibreerde homografie en PLC-pose. De PLC-robotsnelheid is een robuuste mediaan van recente signed `Δpos/Δt`-hellingen, met een korte laagdoorlaatfilter; zonder verse metingen wordt `None` gebruikt en vult het contract nul in.
+## Snelheden
 
-### Actie en fysica
-- SAC-acties zijn `[lengtesnelheid, breedtesnelheid]`, genormaliseerd in `[-1, 1]`.
-- De gedeelde actieconversie begrenst voorwaarts op `1.0 m/s`, achterwaarts/zijwaarts op `0.85 m/s` en de gezamenlijke H-bot-motorsnelheid op `1.0 m/s`. De PLC krijgt dezelfde vector in zijn assen (`Vx = breedte`, `Vy = -lengte`) en in `mm/s`.
-- De trainingsomgeving gebruikt `10 ms` stappen, `2.8 m/s²` motorversnelling, dezelfde snelheidslimieten, het actieve werkgebied en één stap actievertraging.
-- Een 8D Live View-waarneming wordt alleen met gekalibreerde tafelcoördinaten naar deze 12D-contractvector omgezet; onbekende modeldimensies blijven afgewezen.
+- `rTargetVx`: rechts maximaal `+1500 mm/s`; links maximaal `-1500 mm/s`.
+- `rTargetVy`: naar voren maximaal `+1800 mm/s`; naar achteren maximaal
+  `-1500 mm/s`.
+- De gecombineerde H-bot-limiet is `|Vx| + |Vy| <= 2400 mm/s`.
+- De maximale malletacceleratie is `7.0 m/s²`.
+
+## Tafel, robot en AI-assen
+
+De volledige tafel is `1940 mm` lang bij `1020 mm` breed. AI-toestanden zijn in SI-eenheden en gebruiken `[lengte, breedte]`. Positieve
+AI-lengte wijst naar de tegenstander en is dus gelijkgericht aan PLC `+Y`;
+positieve breedte wijst naar rechts en is gelijkgericht aan PLC `+X`. Het
+fysieke achterwandpunt `PLC Y = -20 mm` correspondeert met de achterste
+tafellijn op AI-lengte `-0.970 m`. De PLC-robotpositie wordt daarom omgerekend
+met `AI_lengte = (PLC_Y - 395) / 1000` meter en `AI_breedte = PLC_X / 1000`
+meter. Het veilige PLC-bereik komt overeen met AI-lengte `[-0.395, +0.395] m`;
+het NUC-bereik met `[-0.393, +0.393] m`.
+
+De NUC-robotwerkruimte is daardoor AI-lengte `[-0.393, +0.393] m` en breedte
+`[-0.4405, +0.4405] m`. De PLC krijgt snelheden rechtstreeks in zijn asrichting:
+`Vx = breedtesnelheid` en `Vy = lengtesnelheid`.
+
+De tafel- en objectafmetingen staan centraal in
+`Orion Vision/core/coordinate_contract.py`:
+
+- Tafel: `1.940 m × 1.020 m`.
+- Mallet: diameter `95.0 mm`, straal `47.5 mm`.
+- Puck: diameter `73.0 mm`, straal `36.5 mm`.
+- Contactafstand hart-op-hart: `84.0 mm`.
+
+## Gedeelde 12D observatie
+
+`physical_state_to_observation` wordt door de trainingomgeving en de
+gekalibreerde live SAC/PPO-adapter gebruikt. De normalisatie is gebaseerd op de
+volledige fysieke tafel, niet op alleen het robotwerkgebied:
+
+1. `[0:2]` puckpositie `[lengte, breedte]` gedeeld door de halve tafelafmetingen
+   (`0.970 m`, `0.510 m`).
+2. `[2:4]` pucksnelheid gedeeld door `5.0 m/s`.
+3. `[4:6]` tegenstanderpositie gedeeld door de halve tafelafmetingen; zonder
+   marker staat de tegenstander op `(0.36 * veldlengte, 0)`.
+4. `[6:8]` robotpositie gedeeld door de halve tafelafmetingen. PLC-pose wordt
+   eerst omgerekend naar dezelfde gecentreerde fysieke tafelpositie.
+5. `[8:10]` puckpositie minus robotpositie gedeeld door de volledige
+   tafelafmetingen (`1.940 m`, `1.020 m`).
+6. `[10:12]` puck- minus robotsnelheid gedeeld door `7.4 m/s` (pucklimiet plus
+   de nieuwe H-bot-snelheidslimiet).
+
+Alle waarden worden naar `[-1, 1]` begrensd. De PLC-robotvelocity wordt
+omgezet met dezelfde richting als de positie: positief PLC `Vy` is positieve
+AI-lengtesnelheid.
+
+De OPC-UA-tags `GVL.rActualVx` en `GVL.rActualVy` bevatten momenteel volgens de
+PLC-implementatie posewaarden (`ctrl.pose.rX/rY`), geen snelheden. De
+homingdiagnoselogger schrijft deze daarom als ruwe tagwaarden weg en labelt ze
+niet als gemeten snelheid.
+Start de read-only logger vanuit `Orion Vision` met
+`python -m tools.diagnose_homing`; hij schrijft iedere 100 ms een CSV-sample.
+
+De 4-punts camerakalibratie gebruikt fysieke hoekvolgorde: eigen-doel links
+(`X-`), eigen-doel rechts (`X+`), tegenstander rechts (`X+`), tegenstander
+links (`X-`), gezien vanaf achter het eigen doel. Dit maakt de handmatige
+homografie onafhankelijk van camera-rotatie of spiegeling. De automatische
+kalibratie houdt voor de gemonteerde landscape-camera rekening met `+X`
+richting beeld-onder. De volledige tafel loopt van `-0.970 m` tot `+0.970 m`
+in cameraruimte. Oude opgeslagen kalibraties met de beeldhoekvolgorde moeten
+opnieuw worden gemaakt. De fysieke coördinatenreferentie staat ook in
+[`docs/coordinate_reference.md`](docs/coordinate_reference.md).
