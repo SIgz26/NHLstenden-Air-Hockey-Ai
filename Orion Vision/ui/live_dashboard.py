@@ -1463,13 +1463,24 @@ class OrionLiveDashboard(QWidget):
         self.lbl_sac_model.setText(f"UNTRAINED TEST MODEL: {dummy_model_path.name}")
         return True
 
-    def _on_sac_action(self, action_length: float, action_width: float) -> None:
-        """Forward normalized length/width actions and refresh GUI labels."""
-        self._latest_sac_action = (action_length, action_width)
-        self.sac_action_ready.emit(action_length, action_width)
-        vx_mm_s, vy_mm_s = SACAgentWorker._to_plc_velocity(
-            action_length, action_width
+    def _on_sac_action(self, action_x: float, action_y: float) -> None:
+        """Forward normalized physical X/Y actions and refresh GUI labels."""
+        self._latest_sac_action = (action_x, action_y)
+        self.sac_action_ready.emit(action_x, action_y)
+        model_shape = (
+            None
+            if self.sac_controller is None or self.sac_controller.model is None
+            else self.sac_controller.model.observation_space.shape
         )
+        if model_shape == (12,):
+            vx_mm_s, vy_mm_s = SACAgentWorker._to_plc_xy_velocity(
+                action_x, action_y
+            )
+        else:
+            # Keep the existing action display for legacy 8D policies.
+            vx_mm_s, vy_mm_s = SACAgentWorker._to_plc_velocity(
+                action_x, action_y
+            )
         self.lbl_sac_action.setText(
             f"Target Vx: {vx_mm_s:+.1f} mm/s    Target Vy: {vy_mm_s:+.1f} mm/s"
         )

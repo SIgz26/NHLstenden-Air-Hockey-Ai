@@ -13,7 +13,7 @@ from ai.opponents.basic import BasicHit
 from core.coordinate_contract import (
     ROBOT_LENGTH_BOUNDS_M,
     ROBOT_WIDTH_BOUNDS_M,
-    action_to_velocity_mps,
+    xy_action_to_velocity_mps,
 )
 
 HUMAN_VS_AI = "human_vs_ai"
@@ -23,7 +23,7 @@ MATCH_MODES = (HUMAN_VS_AI, AI_VS_AI, AI_VS_SCRIPTED)
 
 
 def mirror_observation_for_right_player(observation: np.ndarray) -> np.ndarray:
-    """Mirror an observation so a left-side policy can control the right side."""
+    """Mirror a legacy 8D or physical-X/Y 12D state for the right-side policy."""
     state = np.asarray(observation, dtype=np.float32).reshape(-1)
     if state.size == 8:
         return np.asarray(
@@ -35,20 +35,28 @@ def mirror_observation_for_right_player(observation: np.ndarray) -> np.ndarray:
         )
     if state.size != 12:
         raise ValueError("observation must contain 8 or 12 values")
-    return np.asarray(
+    # Convert physical [X=width,Y=length] pairs to legacy [length,width],
+    # apply the old longitudinal mirror, then convert back to physical X/Y.
+    xy_to_length_width = np.asarray(
+        [1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10]
+    )
+    legacy = state[xy_to_length_width]
+    mirrored_legacy = np.asarray(
         [
-            -state[0], state[1], -state[2], state[3],
-            -state[6], state[7], -state[4], state[5],
-            state[4] - state[0], state[1] - state[5], -state[10], state[11],
+            -legacy[0], legacy[1], -legacy[2], legacy[3],
+            -legacy[6], legacy[7], -legacy[4], legacy[5],
+            legacy[4] - legacy[0], legacy[1] - legacy[5],
+            -legacy[10], legacy[11],
         ],
         dtype=np.float32,
     )
+    return mirrored_legacy[xy_to_length_width]
 
 
 def mirror_action_for_right_player(action: np.ndarray) -> np.ndarray:
-    """Mirror a normalized left-side action back into right-side coordinates."""
+    """Mirror a normalized physical [X,Y] action for the opposite table end."""
     result = np.asarray(action, dtype=np.float32).reshape(2).copy()
-    result[0] *= -1.0
+    result[1] *= -1.0
     return result
 
 
@@ -174,10 +182,13 @@ class MatchSimulator:
 
     def _human_action(self) -> np.ndarray:
         delta = self.mouse_target_m - self.env.robot_position_m
-        return np.asarray(np.clip(delta * 8.0, -1.0, 1.0), dtype=np.float32)
+        length_width_action = np.asarray(
+            np.clip(delta * 8.0, -1.0, 1.0), dtype=np.float32
+        )
+        return length_width_action[[1, 0]].copy()
 
     def _advance_model_opponent(self, action: np.ndarray) -> None:
-        target_velocity = action_to_velocity_mps(action)
+        target_velocity = xy_action_to_velocity_mps(action)
         half_length = self.env.FIELD_LENGTH_M / 2.0
         self.env._advance_mallet(
             self.env._opponent_position,

@@ -7,7 +7,7 @@ from pathlib import Path
 import time
 from typing import TYPE_CHECKING, Any
 
-from core.coordinate_contract import physical_state_to_observation
+from core.coordinate_contract import physical_xy_state_to_observation
 
 try:
     np: Any = import_module("numpy")
@@ -158,8 +158,8 @@ class LiveSACController:
         self.model = model
         if observation_shape == (12,):
             self.observation_adapter_status = (
-                f"12D {self.algorithm.upper()} model; shared physical-state 8->12 adapter active "
-                "(training axes, SI scales, PLC velocity estimate)"
+                f"12D {self.algorithm.upper()} model; physical X/Y observation adapter active "
+                "(PLC X=table width, PLC Y=table length). Use a model trained with this X/Y order."
             )
         else:
             self.observation_adapter_status = (
@@ -169,7 +169,7 @@ class LiveSACController:
             )
 
     def _model_observation(self, observation: Any) -> Any:
-        """Map SimBridge's 8D width/length vector to the training 12D state."""
+        """Map live observations to the model's declared coordinate convention."""
         if np is None:
             raise RuntimeError(
                 f"NumPy could not initialize; SAC inference is unavailable: {_NUMPY_IMPORT_ERROR}"
@@ -198,10 +198,10 @@ class LiveSACController:
                 "The 8->12 adapter needs a puck sample and robot position in "
                 "calibrated physical table coordinates"
             )
-        return physical_state_to_observation(*physical_state)
+        return physical_xy_state_to_observation(*physical_state)
 
     def predict_action(self) -> tuple[float, float]:
-        """Return normalized ``(length_action, width_action)`` for live state.
+        """Return normalized physical ``(X_action, Y_action)`` for live state.
 
         The model is called deterministically for live control. The returned
         action is intentionally validated instead of silently clipping it;
@@ -219,21 +219,33 @@ class LiveSACController:
         )
         now = time.monotonic()
         if now - getattr(self, "_last_observation_log", 0.0) >= 1.0:
-            names = {
-                0: "puck_lengte",
-                1: "puck_breedte",
-                2: "puck_snelheid_lengte",
-                3: "puck_snelheid_breedte",
-                4: "tegenstander_lengte",
-                5: "tegenstander_breedte",
-                6: "robot_lengte",
-                7: "robot_breedte",
-                8: "relatieve_lengte",
-                9: "relatieve_breedte",
-                10: "relatieve_snelheid_lengte",
-                11: "relatieve_snelheid_breedte",
-            }
-            indices_to_log = (0,)  # Voeg hier indices toe, bijvoorbeeld (0, 1, 2).
+            if self.model.observation_space.shape == (12,):
+                names = {
+                    0: "puck_X_breedte",
+                    1: "puck_Y_lengte",
+                    2: "puck_vX",
+                    3: "puck_vY",
+                    4: "tegenstander_X",
+                    5: "tegenstander_Y",
+                    6: "robot_X",
+                    7: "robot_Y",
+                    8: "relatieve_X",
+                    9: "relatieve_Y",
+                    10: "relatieve_vX",
+                    11: "relatieve_vY",
+                }
+            else:
+                names = {
+                    0: "puck_lengte_legacy",
+                    1: "puck_breedte_legacy",
+                    2: "puck_snelheid_lengte_legacy",
+                    3: "puck_snelheid_breedte_legacy",
+                    4: "tegenstander_lengte_legacy",
+                    5: "tegenstander_breedte_legacy",
+                    6: "robot_lengte_legacy",
+                    7: "robot_breedte_legacy",
+                }
+            indices_to_log = (0, 1)
             print(
                 "Modelinvoer:",
                 {

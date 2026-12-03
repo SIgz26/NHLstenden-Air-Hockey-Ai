@@ -7,7 +7,10 @@ import threading
 from collections.abc import Callable
 
 from ai.sac_controller import LiveSACController, check_sac_runtime
-from core.coordinate_contract import action_to_plc_velocity_mm_s
+from core.coordinate_contract import (
+    action_to_plc_velocity_mm_s,
+    xy_action_to_plc_velocity_mm_s,
+)
 from PyQt5.QtCore import QThread, pyqtSignal
 
 ActionSink = Callable[[float, float], None]
@@ -49,8 +52,15 @@ class SACAgentWorker(QThread):
     def _to_plc_velocity(
         cls, action_length: float, action_width: float
     ) -> tuple[float, float]:
-        """Convert a normalized policy action to bounded PLC X/Y in mm/s."""
+        """Convert a legacy [length,width] policy action to PLC X/Y mm/s."""
         return action_to_plc_velocity_mm_s((action_length, action_width))
+
+    @classmethod
+    def _to_plc_xy_velocity(
+        cls, action_x: float, action_y: float
+    ) -> tuple[float, float]:
+        """Convert a physical [X,Y] policy action to PLC X/Y mm/s."""
+        return xy_action_to_plc_velocity_mm_s((action_x, action_y))
 
     def stop(self) -> None:
         """Request the inference loop to stop after its current iteration."""
@@ -79,8 +89,14 @@ class SACAgentWorker(QThread):
                     action_length = action_width = 0.0
                 action_sink = self._action_sink
                 if action_sink is not None:
+                    model_shape = self.controller.model.observation_space.shape
+                    convert_action = (
+                        self._to_plc_xy_velocity
+                        if model_shape == (12,)
+                        else self._to_plc_velocity
+                    )
                     action_sink(
-                        *self._to_plc_velocity(action_length, action_width)
+                        *convert_action(action_length, action_width)
                     )
                 self.action_updated.emit(action_length, action_width)
                 self.completed_steps += 1

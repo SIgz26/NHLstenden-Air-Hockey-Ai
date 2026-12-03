@@ -24,9 +24,9 @@ from core.coordinate_contract import (
     PUCK_RADIUS_M as CONTRACT_PUCK_RADIUS_M,
     ROBOT_LENGTH_BOUNDS_M,
     ROBOT_WIDTH_BOUNDS_M,
-    action_to_velocity_mps,
     apply_nuc_edge_guard,
-    physical_state_to_observation,
+    physical_xy_state_to_observation,
+    xy_action_to_velocity_mps,
 )
 from ai.opponents.attacker import AttackerOpponent, ComplexOpponent
 
@@ -49,10 +49,11 @@ class StaticOpponent:
 class AirHockeyGymEnv(gym.Env[np.ndarray, np.ndarray]):
     """Air-hockey physics with a 12D normalized SimBridge observation.
 
-    State order is ``[puck_x, puck_y, puck_vx, puck_vy, opponent_x,
-    opponent_y, robot_x, robot_y, rel_x, rel_y, rel_vx, rel_vy]``, where the
-    relative values describe the puck relative to the robot mallet. Internally,
-    positions use meters and velocities use m/s. Observation positions are
+    Policy observations and actions use physical ``[X, Y]`` order: X is table
+    width / PLC X, and Y is table length / PLC Y. Physics are stored internally
+    as ``[length, width]`` and converted at the policy boundary. Relative values
+    describe the puck relative to the robot mallet. Positions use meters and
+    velocities use m/s. Observation positions are
     normalized by field half-dimensions, relative positions by the full field
     dimensions, puck speeds by ``MAX_PUCK_SPEED_MPS``, and relative speeds by
     the maximum combined puck and mallet speed. Actions request normalized
@@ -205,7 +206,7 @@ class AirHockeyGymEnv(gym.Env[np.ndarray, np.ndarray]):
         return self._observation.copy(), {}
 
     def step(self, action: np.ndarray):
-        target_velocity = action_to_velocity_mps(action)
+        target_velocity = xy_action_to_velocity_mps(action)
         target_velocity = apply_nuc_edge_guard(
             self._robot_position,
             self._robot_velocity,
@@ -515,8 +516,8 @@ class AirHockeyGymEnv(gym.Env[np.ndarray, np.ndarray]):
         return True
 
     def _make_observation(self) -> np.ndarray:
-        """Return the shared 12D normalized physical-state contract."""
-        return physical_state_to_observation(
+        """Return the normalized 12D observation in physical X/Y order."""
+        return physical_xy_state_to_observation(
             self._puck_position,
             self._puck_velocity,
             self._opponent_position,

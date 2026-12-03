@@ -152,6 +152,29 @@ def physical_state_to_observation(
     return np.clip(observation, -1.0, 1.0)
 
 
+def physical_xy_state_to_observation(
+    puck_position_m: Sequence[float],
+    puck_velocity_mps: Sequence[float],
+    opponent_position_m: Sequence[float],
+    robot_position_m: Sequence[float],
+    robot_velocity_mps: Sequence[float],
+) -> np.ndarray:
+    """Build the 12D policy observation in physical ``[X, Y]`` axis order.
+
+    The physics helpers use ``[length, width]`` internally. Here X is table
+    width (PLC X) and Y is table length (PLC Y), matching the physical table.
+    """
+    length_width = physical_state_to_observation(
+        puck_position_m,
+        puck_velocity_mps,
+        opponent_position_m,
+        robot_position_m,
+        robot_velocity_mps,
+    )
+    # Swap every [length, width] pair into physical [X=width, Y=length].
+    return length_width[[1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10]].copy()
+
+
 def limit_plc_velocity_mps(vx_mps: float, vy_mps: float) -> tuple[float, float]:
     """Apply signed PLC axis and coupled H-bot motor-speed limits in m/s."""
     velocity = _vector2((vx_mps, vy_mps), "PLC velocity")
@@ -191,10 +214,26 @@ def action_to_velocity_mps(action: Sequence[float]) -> np.ndarray:
     return np.asarray([plc_vy, plc_vx], dtype=np.float64)
 
 
+def xy_action_to_velocity_mps(action: Sequence[float]) -> np.ndarray:
+    """Convert normalized physical ``[X, Y]`` action to internal [length,width]."""
+    action_xy = _vector2(action, "action")
+    # Existing physics are [length, width] = physical [Y, X].
+    return action_to_velocity_mps((action_xy[1], action_xy[0]))
+
+
 def action_to_plc_velocity_mm_s(action: Sequence[float]) -> tuple[float, float]:
     """Convert normalized SAC action to bounded PLC (X, Y) targets in mm/s."""
     length_speed, width_speed = action_to_velocity_mps(action)
     return width_speed * 1000.0, length_speed * 1000.0
+
+
+def xy_action_to_plc_velocity_mm_s(action: Sequence[float]) -> tuple[float, float]:
+    """Map a normalized physical ``[X, Y]`` action to PLC ``(X, Y)`` mm/s."""
+    action_xy = _vector2(action, "action")
+    width_length_speed = action_to_velocity_mps(
+        (action_xy[1], action_xy[0])
+    )
+    return float(width_length_speed[1] * 1000.0), float(width_length_speed[0] * 1000.0)
 
 
 def velocity_mps_to_action(velocity_mps: Sequence[float]) -> np.ndarray:

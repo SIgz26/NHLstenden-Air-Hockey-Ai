@@ -30,9 +30,9 @@ class DigitalTwinWidget(QWidget):
     caches a copy of the latest vector, and schedules a lightweight repaint.
     The camera worker is never called from ``paintEvent``.
 
-    Observation order starts with ``[puck_x, puck_y, puck_vx, puck_vy, opp_x,
-    opp_y, robot_x, robot_y]`` and may include the four 12D relative-state
-    values. All values are normalized to the range ``[-1, 1]``.
+    Physical 12D observations use ``[X=width, Y=length]`` pairs. Legacy 8D
+    observations are interpreted in the older table-axis order. All values
+    are normalized to the range ``[-1, 1]``.
     """
 
     FIELD_WIDTH_MM = TABLE_LENGTH_M * 1000.0
@@ -298,7 +298,7 @@ class DigitalTwinWidget(QWidget):
     def _robot_point(self, field: QRectF) -> QPointF:
         """Map PLC-Y to screen X and PLC-X to screen Y, like the puck."""
         if self._observation.size == 12:
-            robot_length, robot_width = map(float, self._observation[6:8])
+            robot_width, robot_length = map(float, self._observation[6:8])
         else:
             robot_width, robot_length = map(float, self._observation[6:8])
         return self._field_point(
@@ -371,9 +371,9 @@ class DigitalTwinWidget(QWidget):
         )
 
     def _puck_point(self, field: QRectF, puck_x: float, puck_y: float) -> QPointF:
-        """Map length to screen X and width to screen Y for either observation."""
+        """Map physical Y (length) to screen X and physical X to screen Y."""
         if self._observation.size == 12:
-            length, width = puck_x, puck_y
+            width, length = puck_x, puck_y
         else:
             width, length = puck_x, puck_y
         return self._field_point(field, x=length, y=-width)
@@ -464,6 +464,26 @@ class DigitalTwinWidget(QWidget):
         painter.drawLine(QPointF(field.right(), goal_y), QPointF(field.right(), goal_y + goal_height))
         painter.drawLine(QPointF(field.right() - goal_width, goal_y), QPointF(field.right(), goal_y))
         painter.drawLine(QPointF(field.right() - goal_width, goal_y + goal_height), QPointF(field.right(), goal_y + goal_height))
+
+        painter.save()
+        painter.setFont(QFont(self.font().family(), 8, QFont.DemiBold))
+        painter.setPen(QColor("#b7e477"))
+        painter.drawText(
+            QRectF(field.center().x() - 70.0, field.top() + 2.0, 140.0, 15.0),
+            Qt.AlignCenter,
+            "Y+ → tegenstandersgoal",
+        )
+        painter.drawText(
+            QRectF(field.right() - 34.0, field.top() + 2.0, 30.0, 15.0),
+            Qt.AlignRight | Qt.AlignTop,
+            "X−",
+        )
+        painter.drawText(
+            QRectF(field.right() - 34.0, field.bottom() - 17.0, 30.0, 15.0),
+            Qt.AlignRight | Qt.AlignBottom,
+            "X+",
+        )
+        painter.restore()
 
         puck_x, puck_y, puck_vx, puck_vy = map(float, self._observation[:4])
         puck_center = self._puck_point(field, puck_x, puck_y)
