@@ -156,6 +156,13 @@ class PlaygroundDashboard(QWidget):
         setup.addWidget(QLabel("Mode"))
         setup.addWidget(self.mode_selector)
 
+        self.scripted_opponent_selector = QComboBox()
+        self.scripted_opponent_selector.addItem("Complex Opponent", "Complex Opponent")
+        self.scripted_opponent_selector.addItem("Basic Hit", "Basic Hit")
+        self.scripted_opponent_label = QLabel("Scripted opponent")
+        setup.addWidget(self.scripted_opponent_label)
+        setup.addWidget(self.scripted_opponent_selector)
+
         self.model_a_selector = QComboBox()
         self.model_b_selector = QComboBox()
         self._refresh_model_lists()
@@ -261,6 +268,9 @@ class PlaygroundDashboard(QWidget):
         mode = self.mode_selector.currentData()
         needs_model_a = mode in (AI_VS_AI, AI_VS_SCRIPTED)
         needs_model_b = mode in (HUMAN_VS_AI, AI_VS_AI)
+        self.scripted_opponent_label.setVisible(mode == AI_VS_SCRIPTED)
+        self.scripted_opponent_selector.setVisible(mode == AI_VS_SCRIPTED)
+        self.scripted_opponent_selector.setEnabled(mode == AI_VS_SCRIPTED)
         self.model_a_selector.setEnabled(needs_model_a)
         self.btn_model_a.setEnabled(needs_model_a)
         self.model_b_selector.setEnabled(needs_model_b)
@@ -270,7 +280,7 @@ class PlaygroundDashboard(QWidget):
             {
                 HUMAN_VS_AI: "Left mallet: mouse. Right mallet: selected AI model.",
                 AI_VS_AI: "Select two policies. Model B is mirrored to play from the right side.",
-                AI_VS_SCRIPTED: "Model A plays from the left against the built-in ComplexOpponent.",
+                AI_VS_SCRIPTED: "Model A plays from the left against the selected scripted opponent.",
             }[mode]
         )
 
@@ -291,6 +301,7 @@ class PlaygroundDashboard(QWidget):
                 model_a_path=self._selected_model_path(self.model_a_selector),
                 model_b_path=self._selected_model_path(self.model_b_selector),
                 seed=int(time.time_ns() % (2**32)),
+                scripted_opponent=self.scripted_opponent_selector.currentData(),
             )
         except (ValueError, OSError) as exc:
             self.btn_pause.setEnabled(False)
@@ -353,6 +364,9 @@ class PlaygroundDashboard(QWidget):
 
     def _set_setup_enabled(self, enabled: bool) -> None:
         self.mode_selector.setEnabled(enabled)
+        self.scripted_opponent_selector.setEnabled(
+            enabled and self.mode_selector.currentData() == AI_VS_SCRIPTED
+        )
         self.model_a_selector.setEnabled(
             enabled and self.mode_selector.currentData() in (AI_VS_AI, AI_VS_SCRIPTED)
         )

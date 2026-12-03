@@ -330,6 +330,7 @@ class OrionLiveDashboard(QWidget):
                 "None (Idle)",
                 "SAC Agent",
                 "Complex Opponent",
+                "Basic Hit",
                 "Attacker",
                 "Defender",
                 "Striker Defender",

@@ -10,6 +10,7 @@ import numpy as np
 from PyQt5.QtCore import QThread, pyqtSignal
 
 from ai.opponents.attacker import AttackerOpponent, ComplexOpponent
+from ai.opponents.basic import BasicHit
 from ai.opponents.base_opponent import BaseOpponent
 from ai.opponents.defender import DefenderOpponent
 from ai.opponents.striker_defender import SimpleStrikerOpponent
@@ -20,6 +21,7 @@ from core.sim_bridge import SimBridge
 ActionSink = Callable[[float, float], None]
 
 OPPONENTS: dict[str, type[BaseOpponent]] = {
+    "Basic Hit": BasicHit,
     "Complex Opponent": ComplexOpponent,
     "Attacker": AttackerOpponent,
     "Defender": DefenderOpponent,

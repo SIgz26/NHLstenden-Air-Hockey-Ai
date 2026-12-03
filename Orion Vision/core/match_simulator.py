@@ -9,6 +9,7 @@ import numpy as np
 from stable_baselines3 import PPO, SAC
 
 from ai.air_hockey_env import AirHockeyGymEnv
+from ai.opponents.basic import BasicHit
 from core.coordinate_contract import (
     ROBOT_LENGTH_BOUNDS_M,
     ROBOT_WIDTH_BOUNDS_M,
@@ -111,6 +112,7 @@ class MatchSimulator:
         model_a_path: str | Path | None = None,
         model_b_path: str | Path | None = None,
         seed: int | None = None,
+        scripted_opponent: str = "Complex Opponent",
     ) -> None:
         if mode not in MATCH_MODES:
             raise ValueError(f"mode must be one of: {', '.join(MATCH_MODES)}")
@@ -135,6 +137,13 @@ class MatchSimulator:
             opponent_type=opponent_type,
             puck_start_side="opponent",
         )
+        if mode == AI_VS_SCRIPTED:
+            if scripted_opponent not in ("Complex Opponent", "Basic Hit"):
+                self.env.close()
+                raise ValueError("scripted_opponent must be 'Complex Opponent' or 'Basic Hit'")
+            if scripted_opponent == "Basic Hit":
+                self.env.opponent = BasicHit()
+        self.scripted_opponent = scripted_opponent
         self.observation, _ = self.env.reset(seed=seed)
         self._reset_policy_states()
         self.mouse_target_m = self.env.robot_position_m.copy()
