@@ -1,0 +1,118 @@
+"""SAC task that aligns the mallet laterally with the puck."""
+
+from __future__ import annotations
+
+import numpy as np
+
+from ai.air_hockey_env import AirHockeyGymEnv
+from core.coordinate_contract import (
+    ROBOT_LENGTH_BOUNDS_M,
+    ROBOT_WIDTH_BOUNDS_M,
+    apply_nuc_edge_guard,
+    xy_action_to_velocity_mps,
+)
+
+
+class PuckXAlignmentEnv(AirHockeyGymEnv):
+    """Move only on physical X to match the puck's X, holding physical Y.
+
+    Internal physics vectors are ``[length, width]``. Therefore policy action
+    index 0 controls physical X/width, and action index 1 controls physical
+    Y/length. The 12D observation is the same one used for live SAC inference.
+    """
+
+    ROBOT_Y_ANCHOR_M = -0.55
+
+    def __init__(self, max_episode_steps: int = 1000, seed: int | None = None):
+        super().__init__(
+            max_episode_steps=max_episode_steps,
+            seed=seed,
+            reward_mode="balanced",
+            opponent_type="none",
+        )
+        self._previous_alignment_error = 0.0
+
+    def reset(self, *, seed: int | None = None, options: dict | None = None):
+        super().reset(seed=seed, options=options)
+        self._robot_position[:] = (
+            np.clip(
+                self.ROBOT_Y_ANCHOR_M + self._rng.uniform(-0.02, 0.02),
+                *ROBOT_LENGTH_BOUNDS_M,
+            ),
+            self._rng.uniform(-0.36, 0.36),
+        )
+        self._robot_velocity[:] = 0.0
+
+        # Randomize the live-observation fields unrelated to lateral alignment.
+        self._puck_position[:] = (
+            self._rng.uniform(-self.FIELD_LENGTH_M / 2.0, self.FIELD_LENGTH_M / 2.0),
+            self._rng.uniform(-0.36, 0.36),
+        )
+        self._puck_velocity[:] = self._rng.uniform(-0.8, 0.8, 2)
+        self._opponent_position[:] = (
+            self._rng.uniform(0.15, self.FIELD_LENGTH_M / 2.0),
+            self._rng.uniform(-self.FIELD_WIDTH_M / 2.0, self.FIELD_WIDTH_M / 2.0),
+        )
+        self._opponent_velocity[:] = 0.0
+        self._previous_alignment_error = self._alignment_error()
+        self._episode_return = 0.0
+        self._steps = 0
+        self._observation = self._make_observation()
+        return self._observation.copy(), {}
+
+    def step(self, action: np.ndarray):
+        action = np.asarray(action, dtype=np.float32).reshape(-1)
+        if action.shape != (2,) or not np.isfinite(action).all():
+            raise ValueError("Puck-alignment action must contain two finite values")
+        action = np.clip(action, -1.0, 1.0)
+        target_velocity = xy_action_to_velocity_mps(action)
+        target_velocity = apply_nuc_edge_guard(
+            self._robot_position,
+            self._robot_velocity,
+            target_velocity,
+        )
+        self._advance_mallet(
+            self._robot_position,
+            self._robot_velocity,
+            target_velocity,
+            ROBOT_LENGTH_BOUNDS_M,
+            ROBOT_WIDTH_BOUNDS_M,
+        )
+
+        alignment_error = self._alignment_error()
+        error_progress = self._previous_alignment_error - alignment_error
+        self._previous_alignment_error = alignment_error
+        length_error = abs(float(self._robot_position[0]) - self.ROBOT_Y_ANCHOR_M)
+        lateral_speed = float(self._robot_velocity[1])
+        longitudinal_speed = float(self._robot_velocity[0])
+
+        reward_components = {
+            "x_alignment": -2.0 * alignment_error,
+            "alignment_progress": 3.0 * error_progress,
+            "hold_y_position": -3.0 * length_error,
+            "hold_y_velocity": -0.1 * abs(longitudinal_speed),
+            "settle_on_target": -0.12 * abs(lateral_speed),
+            "avoid_y_action": -0.3 * float(action[1] ** 2),
+            "action_effort": -0.005 * float(action[0] ** 2),
+        }
+        reward = float(sum(reward_components.values()))
+
+        self._steps += 1
+        self._episode_return += reward
+        self._observation = self._make_observation()
+        truncated = self._steps >= self.max_episode_steps
+        info = {
+            "episode_return": self._episode_return,
+            "puck_x_m": float(self._puck_position[1]),
+            "robot_x_m": float(self._robot_position[1]),
+            "robot_y_m": float(self._robot_position[0]),
+            "x_alignment_error_m": alignment_error,
+            "reward_components": reward_components,
+        }
+        return self._observation.copy(), reward, False, truncated, info
+
+    def _alignment_error(self) -> float:
+        target_x = float(
+            np.clip(self._puck_position[1], *ROBOT_WIDTH_BOUNDS_M)
+        )
+        return abs(float(self._robot_position[1]) - target_x)

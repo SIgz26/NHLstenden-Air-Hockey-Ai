@@ -25,7 +25,10 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from ai.square_route_trainer import SACSquareRouteTrainerWorker
+from ai.square_route_trainer import (
+    SACSquareRouteTrainerWorker,
+    SACPuckXAlignmentTrainerWorker,
+)
 from ai.trainer_worker import PPOCurriculumWorker, SACTrainerWorker
 from ui.widgets.digital_twin_widget import DigitalTwinWidget
 
@@ -39,9 +42,16 @@ class OrionTrainerDashboard(QWidget):
     def __init__(self, on_back_callback=None) -> None:
         super().__init__()
         self.on_back = on_back_callback
-        self.trainer_worker: SACTrainerWorker | SACSquareRouteTrainerWorker | PPOCurriculumWorker | None = None
+        self.trainer_worker: (
+            SACTrainerWorker
+            | SACSquareRouteTrainerWorker
+            | SACPuckXAlignmentTrainerWorker
+            | PPOCurriculumWorker
+            | None
+        ) = None
         self._sac_output_path = "models/trained_sac_model.zip"
         self._square_output_path = "models/square_route_sac.zip"
+        self._puck_alignment_output_path = "models/puck_x_alignment_sac.zip"
         self._ppo_output_path = "models/final_curriculum_ppo.zip"
         self._build_ui()
 
@@ -82,6 +92,7 @@ class OrionTrainerDashboard(QWidget):
         self.training_mode_selector = QComboBox()
         self.training_mode_selector.addItem("Single Model (SAC)", "sac")
         self.training_mode_selector.addItem("Square Route Test (SAC)", "square_sac")
+        self.training_mode_selector.addItem("Puck X Alignment Test (SAC)", "puck_x_sac")
         self.training_mode_selector.addItem("Curriculum Training (PPO)", "ppo")
         self.training_mode_selector.currentIndexChanged.connect(self._on_training_mode_changed)
         controls_layout.addWidget(QLabel("Training Mode"))
@@ -194,9 +205,16 @@ class OrionTrainerDashboard(QWidget):
         mode = self.training_mode_selector.currentData()
         is_ppo = mode == "ppo"
         is_square = mode == "square_sac"
+        is_puck_x = mode == "puck_x_sac"
         path, _ = QFileDialog.getSaveFileName(
             self,
-            "Save PPO curriculum model" if is_ppo else "Save square-route SAC model" if is_square else "Save SAC model",
+            "Save PPO curriculum model"
+            if is_ppo
+            else "Save square-route SAC model"
+            if is_square
+            else "Save puck-X alignment SAC model"
+            if is_puck_x
+            else "Save SAC model",
             str(Path(self.output_path_label.text())),
             "Stable-Baselines3 model (*.zip)",
         )
@@ -208,6 +226,8 @@ class OrionTrainerDashboard(QWidget):
                 self._ppo_output_path = str(destination)
             elif is_square:
                 self._square_output_path = str(destination)
+            elif is_puck_x:
+                self._puck_alignment_output_path = str(destination)
             else:
                 self._sac_output_path = str(destination)
             self.output_path_label.setText(str(destination))
@@ -233,6 +253,15 @@ class OrionTrainerDashboard(QWidget):
                     parent=self,
                 )
                 self.stage_label.setText("Current stage: clockwise square route")
+            elif mode == "puck_x_sac":
+                self.trainer_worker = SACPuckXAlignmentTrainerWorker(
+                    total_timesteps=self.total_steps_input.value(),
+                    learning_rate=self.learning_rate_input.value(),
+                    buffer_size=self.buffer_size_input.value(),
+                    output_path=self.output_path_label.text(),
+                    parent=self,
+                )
+                self.stage_label.setText("Current stage: align robot X with puck X")
             else:
                 self.trainer_worker = SACTrainerWorker(
                     total_timesteps=self.total_steps_input.value(),
@@ -331,29 +360,39 @@ class OrionTrainerDashboard(QWidget):
         self.training_mode_selector.setEnabled(not running)
         self.reward_mode_selector.setEnabled(
             not running
-            and self.training_mode_selector.currentData() not in ("ppo", "square_sac")
+            and self.training_mode_selector.currentData()
+            not in ("ppo", "square_sac", "puck_x_sac")
         )
 
     def _on_training_mode_changed(self, *_args) -> None:
         mode = self.training_mode_selector.currentData()
         is_ppo = mode == "ppo"
         is_square = mode == "square_sac"
+        is_puck_x = mode == "puck_x_sac"
         self.learning_rate_input.setEnabled(not is_ppo)
         self.buffer_size_input.setEnabled(not is_ppo)
-        self.reward_mode_selector.setEnabled(not is_ppo and not is_square)
+        self.reward_mode_selector.setEnabled(not is_ppo and not is_square and not is_puck_x)
         self.total_steps_input.setEnabled(not is_ppo)
         self.btn_choose_output.setEnabled(self.btn_start.isEnabled())
         self.total_steps_label.setText(
             "Total Timesteps (fixed: 1,100,000)" if is_ppo else "Total Timesteps"
         )
         self.output_model_title.setText(
-            "Final PPO Model" if is_ppo else "Square Route SAC Model" if is_square else "Output Model"
+            "Final PPO Model"
+            if is_ppo
+            else "Square Route SAC Model"
+            if is_square
+            else "Puck X Alignment SAC Model"
+            if is_puck_x
+            else "Output Model"
         )
         self.output_path_label.setText(
             self._ppo_output_path
             if is_ppo
             else self._square_output_path
             if is_square
+            else self._puck_alignment_output_path
+            if is_puck_x
             else self._sac_output_path
         )
         self.loss_label.setText("Value loss: --" if is_ppo else "Critic loss: --")
@@ -361,6 +400,11 @@ class OrionTrainerDashboard(QWidget):
             self.mode_hint_label.setText(
                 "Trains a 12D SAC policy to follow a 36 cm clockwise rounded-square "
                 "route in the robot's half. The saved model can be selected in Live View."
+            )
+        elif is_puck_x:
+            self.mode_hint_label.setText(
+                "Trains a 12D SAC policy to align the robot's physical X (table width) "
+                "with the puck's X while holding physical Y (table length) near a fixed point."
             )
         elif is_ppo:
             self.mode_hint_label.setText("Three-stage PPO hockey curriculum.")
@@ -373,6 +417,8 @@ class OrionTrainerDashboard(QWidget):
             if is_ppo
             else "Ready for square-route SAC training"
             if is_square
+            else "Ready for puck-X alignment SAC training"
+            if is_puck_x
             else "Ready for SAC training"
         )
 

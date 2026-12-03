@@ -15,6 +15,7 @@ from stable_baselines3.common.callbacks import BaseCallback, CallbackList, EvalC
 from stable_baselines3.common.env_util import make_vec_env
 
 from ai.sac_controller import get_torch_runtime
+from ai.puck_x_alignment_env import PuckXAlignmentEnv
 from ai.square_route_env import SquareRouteEnv
 
 logger = logging.getLogger(__name__)
@@ -22,6 +23,11 @@ logger = logging.getLogger(__name__)
 
 class SACSquareRouteTrainerWorker(QThread):
     """Train a policy that repeatedly follows a clockwise rounded square."""
+
+    ENV_CLASS = SquareRouteEnv
+    TASK_NAME = "square_route_clockwise"
+    TASK_LABEL = "square-route"
+    RUN_SUBDIRECTORY = "square_route_runs"
 
     progress_changed = pyqtSignal(int, int)
     metrics_updated = pyqtSignal(float, float, float)
@@ -60,11 +66,11 @@ class SACSquareRouteTrainerWorker(QThread):
 
     def pause_training(self) -> None:
         self._pause_event.set()
-        self.status_changed.emit("Square-route training paused")
+        self.status_changed.emit(f"{self.TASK_LABEL} training paused")
 
     def resume_training(self) -> None:
         self._pause_event.clear()
-        self.status_changed.emit("Square-route training running")
+        self.status_changed.emit(f"{self.TASK_LABEL} training running")
 
     def stop_training(self) -> None:
         self._stop_event.set()
@@ -83,14 +89,14 @@ class SACSquareRouteTrainerWorker(QThread):
                 output_path = output_path.with_suffix(".zip")
 
             run_id = str(time.time_ns())
-            run_dir = project_root / "models" / "square_route_runs" / run_id
+            run_dir = project_root / "models" / self.RUN_SUBDIRECTORY / run_id
             best_dir = run_dir / "best"
             eval_log_dir = run_dir / "eval"
             best_dir.mkdir(parents=True, exist_ok=True)
             eval_log_dir.mkdir(parents=True, exist_ok=True)
 
-            self._env = make_vec_env(SquareRouteEnv, n_envs=self.n_envs)
-            eval_env = SquareRouteEnv(seed=int(run_id) % (2**31 - 1))
+            self._env = make_vec_env(self.ENV_CLASS, n_envs=self.n_envs)
+            eval_env = self.ENV_CLASS(seed=int(run_id) % (2**31 - 1))
 
             worker = self
 
@@ -135,7 +141,7 @@ class SACSquareRouteTrainerWorker(QThread):
                     return True
 
             device = "cuda" if torch.cuda.is_available() else "cpu"
-            self.status_changed.emit(f"Training running on {device} (square-route SAC)")
+            self.status_changed.emit(f"Training running on {device} ({self.TASK_LABEL} SAC)")
             self._model = SAC(
                 "MlpPolicy",
                 self._env,
@@ -164,7 +170,7 @@ class SACSquareRouteTrainerWorker(QThread):
                 self._model.learn(
                     total_timesteps=self.total_timesteps,
                     callback=CallbackList([DashboardCallback(), eval_callback]),
-                    tb_log_name="SAC_square_route_clockwise",
+                    tb_log_name=f"SAC_{self.TASK_NAME}",
                     progress_bar=False,
                 )
             finally:
@@ -180,18 +186,45 @@ class SACSquareRouteTrainerWorker(QThread):
                 self._model.save(str(output_path.with_suffix("")))
             self.model_saved.emit(str(output_path))
             self.status_changed.emit(
-                "Square-route training stopped and model saved"
+                f"{self.TASK_LABEL} training stopped and model saved"
                 if self._stop_event.is_set()
-                else "Square-route training complete"
+                else f"{self.TASK_LABEL} training complete"
             )
             self.progress_changed.emit(
                 min(int(self._model.num_timesteps), self.total_timesteps),
                 self.total_timesteps,
             )
         except Exception as exc:
-            logger.exception("Square-route SAC training failed")
-            self.training_error.emit(f"Square-route training failed: {type(exc).__name__}: {exc}")
-            self.status_changed.emit("Square-route training failed")
+            logger.exception("%s SAC training failed", self.TASK_LABEL)
+            self.training_error.emit(f"{self.TASK_LABEL} training failed: {type(exc).__name__}: {exc}")
+            self.status_changed.emit(f"{self.TASK_LABEL} training failed")
             if self._env is not None:
                 self._env.close()
                 self._env = None
+
+
+class SACPuckXAlignmentTrainerWorker(SACSquareRouteTrainerWorker):
+    """Train an SAC policy to align physical X with the puck while holding Y."""
+
+    ENV_CLASS = PuckXAlignmentEnv
+    TASK_NAME = "puck_x_alignment"
+    TASK_LABEL = "puck-X alignment"
+    RUN_SUBDIRECTORY = "puck_x_alignment_runs"
+
+    def __init__(
+        self,
+        total_timesteps: int = 500_000,
+        learning_rate: float = 3e-4,
+        buffer_size: int = 200_000,
+        output_path: str | Path = "models/puck_x_alignment_sac.zip",
+        n_envs: int = 4,
+        parent=None,
+    ) -> None:
+        super().__init__(
+            total_timesteps=total_timesteps,
+            learning_rate=learning_rate,
+            buffer_size=buffer_size,
+            output_path=output_path,
+            n_envs=n_envs,
+            parent=parent,
+        )
