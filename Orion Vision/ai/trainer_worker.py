@@ -26,6 +26,7 @@ from ai.air_hockey_env import AirHockeyGymEnv
 from ai.sac_controller import get_torch_runtime
 
 logger = logging.getLogger(__name__)
+EVAL_INTERVAL_TIMESTEPS = 50_000
 
 
 def linear_schedule(initial_value: float, final_value: float = 1e-5):
@@ -353,7 +354,7 @@ class SACTrainerWorker(QThread):
                     callback_after_eval=stop_callback,
                     best_model_save_path=str(best_model_dir),
                     log_path=str(eval_log_dir),
-                    eval_freq=max(10_000 // self.n_envs, 1),
+                    eval_freq=max(EVAL_INTERVAL_TIMESTEPS // self.n_envs, 1),
                     n_eval_episodes=10,
                     deterministic=True,
                     render=False,

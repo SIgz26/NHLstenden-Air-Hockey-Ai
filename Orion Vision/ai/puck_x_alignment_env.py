@@ -131,3 +131,15 @@ class PuckXAlignmentEnv(AirHockeyGymEnv):
             np.clip(self._puck_position[1], *ROBOT_WIDTH_BOUNDS_M)
         )
         return abs(float(self._robot_position[1]) - target_x)
+
+
+class MovingPuckXAlignmentEnv(PuckXAlignmentEnv):
+    """Track the lateral position of a puck that moves and rebounds on the table."""
+
+    def step(self, action: np.ndarray):
+        # Move the puck before evaluating alignment so the policy must track its
+        # current position rather than memorize the reset position.
+        self._puck_position += self._puck_velocity * self.DT
+        self._puck_velocity *= 1.0 - self.PUCK_AIR_FRICTION * self.DT
+        self._resolve_puck_walls()
+        return super().step(action)

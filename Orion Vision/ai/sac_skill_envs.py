@@ -18,6 +18,7 @@ class ApproachPuckEnv(AirHockeyGymEnv):
     """Navigate behind a stationary puck and stop at a safe distance."""
 
     APPROACH_GAP_M = 0.14
+    APPROACH_CLEARANCE_M = 0.10
     ROBOT_START_LENGTH_M = -0.76
 
     def __init__(self, max_episode_steps: int = 1000, seed: int | None = None):
@@ -108,15 +109,26 @@ class ApproachPuckEnv(AirHockeyGymEnv):
         speed = float(np.linalg.norm(self._robot_velocity))
         puck_distance = float(np.linalg.norm(self._puck_position - self._robot_position))
         puck_contact = puck_distance <= self.MALLET_PUCK_COLLISION_DISTANCE_M
+        safe_distance = self.MALLET_PUCK_COLLISION_DISTANCE_M + self.APPROACH_CLEARANCE_M
+        clearance_deficit = max(0.0, safe_distance - puck_distance) / safe_distance
+        reached = (not puck_contact) and distance <= 0.025 and speed <= 0.04
+        waiting_on_opponent_side = (
+            not reached
+            and speed <= 0.02
+            and self._robot_position[0] > self._puck_position[0]
+        )
         reward_components = {
-            "approach_distance": -0.5 * distance,
             "approach_progress": 4.0 * progress,
             "settle_at_target": -0.25 * speed,
             "effort": -0.01 * float(np.sum(np.square(action))),
+            "time_cost": -0.01,
         }
-        reached = (not puck_contact) and distance <= 0.025 and speed <= 0.04
+        if waiting_on_opponent_side:
+            reward_components["wrong_side_wait_penalty"] = -0.03
+        if clearance_deficit > 0.0:
+            reward_components["puck_clearance_penalty"] = -3.0 * clearance_deficit**2
         if puck_contact:
-            reward_components["puck_collision_penalty"] = -2.0
+            reward_components["puck_collision_penalty"] = -5.0
         elif reached:
             reward_components["safe_stop_bonus"] = 2.0
         reward = float(sum(reward_components.values()))

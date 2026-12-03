@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import webbrowser
@@ -9,7 +10,7 @@ from pathlib import Path
 from urllib.error import URLError
 from urllib.request import urlopen
 
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import QTimer, Qt
 from PyQt5.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
@@ -25,13 +26,16 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from ai.square_route_trainer import (
-    SACSquareRouteTrainerWorker,
-    SACPuckXAlignmentTrainerWorker,
-)
+from ai.sac_single_env_trainer import SACPuckXAlignmentTrainerWorker
+from ai.puck_hit_trainer import SACPuckHitTrainerWorker
 from ai.sac_skill_trainer import SACSkillTrainerWorker
 from ai.trainer_worker import PPOCurriculumWorker, SACTrainerWorker
 from ui.widgets.digital_twin_widget import DigitalTwinWidget
+
+try:
+    import psutil
+except ImportError:  # Keep the dashboard usable if dependencies have not been refreshed yet.
+    psutil = None
 
 TENSORBOARD_URL = "http://localhost:6006"
 TENSORBOARD_LOG_DIR = Path(__file__).resolve().parents[1] / "sac_air_hockey_tensorboard"
@@ -45,18 +49,24 @@ class OrionTrainerDashboard(QWidget):
         self.on_back = on_back_callback
         self.trainer_worker: (
             SACTrainerWorker
-            | SACSquareRouteTrainerWorker
             | SACPuckXAlignmentTrainerWorker
+            | SACPuckHitTrainerWorker
             | SACSkillTrainerWorker
             | PPOCurriculumWorker
             | None
         ) = None
         self._sac_output_path = "models/trained_sac_model.zip"
-        self._square_output_path = "models/square_route_sac.zip"
         self._puck_alignment_output_path = "models/puck_x_alignment_sac.zip"
+        self._hit_output_path = "models/puck_hit_sac.zip"
         self._staged_output_path = "models/staged_sac_skills.zip"
-        self._staged_baseline_path: str | None = None
+        self._baseline_model_path: str | None = None
         self._ppo_output_path = "models/final_curriculum_ppo.zip"
+        self._cpu_root_process = None
+        self._cpu_processes = {}
+        self._logical_cpu_count = (psutil.cpu_count(logical=True) or 1) if psutil else 1
+        self._cpu_timer = QTimer(self)
+        self._cpu_timer.setInterval(1000)
+        self._cpu_timer.timeout.connect(self._update_cpu_usage)
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -95,8 +105,8 @@ class OrionTrainerDashboard(QWidget):
 
         self.training_mode_selector = QComboBox()
         self.training_mode_selector.addItem("Single Model (SAC)", "sac")
-        self.training_mode_selector.addItem("Square Route Test (SAC)", "square_sac")
         self.training_mode_selector.addItem("Puck X Alignment Test (SAC)", "puck_x_sac")
+        self.training_mode_selector.addItem("Puck Hit Training (SAC)", "hit_sac")
         self.training_mode_selector.addItem("Staged SAC Skill Training", "staged_sac")
         self.training_mode_selector.addItem("Curriculum Training (PPO)", "ppo")
         self.training_mode_selector.currentIndexChanged.connect(self._on_training_mode_changed)
@@ -113,6 +123,13 @@ class OrionTrainerDashboard(QWidget):
         self.total_steps_label = QLabel("Total Timesteps")
         controls_layout.addWidget(self.total_steps_label)
         controls_layout.addWidget(self.total_steps_input)
+
+        self.parallel_envs_input = QSpinBox()
+        self.parallel_envs_input.setRange(1, 32)
+        self.parallel_envs_input.setSingleStep(1)
+        self.parallel_envs_input.setValue(8)
+        controls_layout.addWidget(QLabel("Parallel Environments (CPU processes)"))
+        controls_layout.addWidget(self.parallel_envs_input)
 
         self.learning_rate_input = QDoubleSpinBox()
         self.learning_rate_input.setDecimals(6)
@@ -152,18 +169,13 @@ class OrionTrainerDashboard(QWidget):
         self.btn_clear_baseline = QPushButton("CLEAR BASELINE")
         self.btn_clear_baseline.clicked.connect(self._clear_baseline_path)
         self.baseline_stage_selector = QComboBox()
-        self.baseline_stage_selector.addItem("Continue from Stage 1: Alignment", 1)
-        self.baseline_stage_selector.addItem("Continue from Stage 2: Safe approach", 2)
-        self.baseline_stage_selector.setCurrentIndex(1)
+        self.baseline_stage_selector.addItem("Continue from Stage 1: Puck alignment", 1)
+        self.baseline_stage_selector.addItem("Continue from Stage 2: Moving puck", 2)
+        self.baseline_stage_selector.setCurrentIndex(0)
         self.baseline_stage_label = QLabel("Resume at")
-        for widget in (
-            self.baseline_title,
-            self.baseline_path_label,
-            self.btn_choose_baseline,
-            self.btn_clear_baseline,
-            self.baseline_stage_label,
-            self.baseline_stage_selector,
-        ):
+        for widget in (self.baseline_title, self.baseline_path_label,
+                       self.btn_choose_baseline, self.btn_clear_baseline,
+                       self.baseline_stage_label, self.baseline_stage_selector):
             controls_layout.addWidget(widget)
 
         self.btn_start = QPushButton("START TRAINING")
@@ -214,6 +226,9 @@ class OrionTrainerDashboard(QWidget):
         self.device_label.setWordWrap(True)
         self.device_label.setStyleSheet("color: #c4d2cb;")
         monitor_layout.addWidget(self.device_label)
+        self.cpu_usage_label = QLabel("Training CPU: not started")
+        self.cpu_usage_label.setStyleSheet("color: #c4d2cb;")
+        monitor_layout.addWidget(self.cpu_usage_label)
 
         monitor_layout.addWidget(self._section_title("SIMULATION PREVIEW"))
         self.preview_widget = DigitalTwinWidget(refresh_hz=30.0)
@@ -231,17 +246,17 @@ class OrionTrainerDashboard(QWidget):
     def _choose_output_path(self) -> None:
         mode = self.training_mode_selector.currentData()
         is_ppo = mode == "ppo"
-        is_square = mode == "square_sac"
         is_puck_x = mode == "puck_x_sac"
+        is_hit = mode == "hit_sac"
         is_staged = mode == "staged_sac"
         path, _ = QFileDialog.getSaveFileName(
             self,
             "Save PPO curriculum model"
             if is_ppo
-            else "Save square-route SAC model"
-            if is_square
             else "Save puck-X alignment SAC model"
             if is_puck_x
+            else "Save puck-hit SAC model"
+            if is_hit
             else "Save staged SAC checkpoint prefix"
             if is_staged
             else "Save SAC model",
@@ -254,10 +269,10 @@ class OrionTrainerDashboard(QWidget):
                 destination = destination.with_suffix(".zip")
             if is_ppo:
                 self._ppo_output_path = str(destination)
-            elif is_square:
-                self._square_output_path = str(destination)
             elif is_puck_x:
                 self._puck_alignment_output_path = str(destination)
+            elif is_hit:
+                self._hit_output_path = str(destination)
             elif is_staged:
                 self._staged_output_path = str(destination)
             else:
@@ -268,18 +283,18 @@ class OrionTrainerDashboard(QWidget):
         path, _ = QFileDialog.getOpenFileName(
             self,
             "Select trained SAC baseline",
-            str(Path(self._staged_baseline_path).parent)
-            if self._staged_baseline_path
-            else str(Path(self._staged_output_path).parent),
+            str(Path(self._baseline_model_path).parent)
+            if self._baseline_model_path
+            else str(Path(self._hit_output_path).parent),
             "Stable-Baselines3 model (*.zip)",
         )
         if path:
-            self._staged_baseline_path = str(Path(path))
-            self.baseline_path_label.setText(self._staged_baseline_path)
+            self._baseline_model_path = str(Path(path))
+            self.baseline_path_label.setText(self._baseline_model_path)
             self.btn_clear_baseline.setEnabled(True)
 
     def _clear_baseline_path(self) -> None:
-        self._staged_baseline_path = None
+        self._baseline_model_path = None
         self.baseline_path_label.setText("None — train from scratch")
         self.btn_clear_baseline.setEnabled(False)
 
@@ -295,38 +310,42 @@ class OrionTrainerDashboard(QWidget):
                     parent=self,
                 )
                 self.stage_label.setText("Current stage: waiting to start")
-            elif mode == "square_sac":
-                self.trainer_worker = SACSquareRouteTrainerWorker(
-                    total_timesteps=self.total_steps_input.value(),
-                    learning_rate=self.learning_rate_input.value(),
-                    buffer_size=self.buffer_size_input.value(),
-                    output_path=self.output_path_label.text(),
-                    parent=self,
-                )
-                self.stage_label.setText("Current stage: clockwise square route")
             elif mode == "puck_x_sac":
                 self.trainer_worker = SACPuckXAlignmentTrainerWorker(
                     total_timesteps=self.total_steps_input.value(),
                     learning_rate=self.learning_rate_input.value(),
                     buffer_size=self.buffer_size_input.value(),
                     output_path=self.output_path_label.text(),
+                    n_envs=self.parallel_envs_input.value(),
                     parent=self,
                 )
                 self.stage_label.setText("Current stage: align robot X with puck X")
+            elif mode == "hit_sac":
+                self.trainer_worker = SACPuckHitTrainerWorker(
+                    total_timesteps=self.total_steps_input.value(),
+                    learning_rate=self.learning_rate_input.value(),
+                    buffer_size=self.buffer_size_input.value(),
+                    output_path=self.output_path_label.text(),
+                    baseline_path=self._baseline_model_path,
+                    n_envs=self.parallel_envs_input.value(),
+                    parent=self,
+                )
+                self.stage_label.setText("Current stage: hard, goal-directed puck hit")
             elif mode == "staged_sac":
                 self.trainer_worker = SACSkillTrainerWorker(
                     total_timesteps=self.total_steps_input.value(),
                     learning_rate=self.learning_rate_input.value(),
                     buffer_size=self.buffer_size_input.value(),
                     output_path=self.output_path_label.text(),
-                    baseline_path=self._staged_baseline_path,
+                    baseline_path=self._baseline_model_path,
                     baseline_stage=self.baseline_stage_selector.currentData(),
+                    n_envs=self.parallel_envs_input.value(),
                     parent=self,
                 )
-                first_stage = self.baseline_stage_selector.currentData() if self._staged_baseline_path else 1
+                first_stage = self.baseline_stage_selector.currentData() if self._baseline_model_path else 1
                 self.stage_label.setText(
                     "Current stage: waiting for "
-                    + ("safe approach" if first_stage == 2 else "alignment")
+                    + ("moving puck alignment" if first_stage == 2 else "puck alignment")
                 )
             else:
                 self.trainer_worker = SACTrainerWorker(
@@ -335,6 +354,7 @@ class OrionTrainerDashboard(QWidget):
                     buffer_size=self.buffer_size_input.value(),
                     output_path=self.output_path_label.text(),
                     reward_mode=self.reward_mode_selector.currentText(),
+                    n_envs=self.parallel_envs_input.value(),
                     parent=self,
                 )
                 self.stage_label.setText("Current stage: Single Model (SAC)")
@@ -357,6 +377,7 @@ class OrionTrainerDashboard(QWidget):
         else:
             self.device_label.setText("Compute device: checking CUDA...")
         self._set_training_controls(running=True)
+        self._start_cpu_monitor()
         worker.start()
 
     def toggle_pause(self) -> None:
@@ -422,47 +443,54 @@ class OrionTrainerDashboard(QWidget):
         self.total_steps_input.setEnabled(not running)
         self.learning_rate_input.setEnabled(not running)
         self.buffer_size_input.setEnabled(not running)
+        self.parallel_envs_input.setEnabled(
+            not running and self.training_mode_selector.currentData() != "ppo"
+        )
         self.btn_choose_output.setEnabled(not running)
         is_staged = self.training_mode_selector.currentData() == "staged_sac"
-        self.btn_choose_baseline.setEnabled(not running and is_staged)
+        is_hit = self.training_mode_selector.currentData() == "hit_sac"
+        has_baseline_picker = is_staged or is_hit
+        self.btn_choose_baseline.setEnabled(not running and has_baseline_picker)
         self.btn_clear_baseline.setEnabled(
-            not running and is_staged and self._staged_baseline_path is not None
+            not running and has_baseline_picker and self._baseline_model_path is not None
         )
         self.baseline_stage_selector.setEnabled(
-            not running and is_staged and self._staged_baseline_path is not None
+            not running and is_staged and self._baseline_model_path is not None
         )
         self.training_mode_selector.setEnabled(not running)
         self.reward_mode_selector.setEnabled(
             not running
             and self.training_mode_selector.currentData()
-            not in ("ppo", "square_sac", "puck_x_sac", "staged_sac")
+            not in ("ppo", "puck_x_sac", "hit_sac", "staged_sac")
         )
 
     def _on_training_mode_changed(self, *_args) -> None:
         mode = self.training_mode_selector.currentData()
         is_ppo = mode == "ppo"
-        is_square = mode == "square_sac"
         is_puck_x = mode == "puck_x_sac"
+        is_hit = mode == "hit_sac"
         is_staged = mode == "staged_sac"
         self.learning_rate_input.setEnabled(not is_ppo)
         self.buffer_size_input.setEnabled(not is_ppo)
         self.reward_mode_selector.setEnabled(
-            not is_ppo and not is_square and not is_puck_x and not is_staged
+            not is_ppo and not is_puck_x and not is_hit and not is_staged
         )
         self.total_steps_input.setEnabled(not is_ppo)
+        self.parallel_envs_input.setEnabled(self.btn_start.isEnabled() and not is_ppo)
         self.btn_choose_output.setEnabled(self.btn_start.isEnabled())
-        self.baseline_title.setVisible(is_staged)
-        self.baseline_path_label.setVisible(is_staged)
-        self.btn_choose_baseline.setVisible(is_staged)
-        self.btn_clear_baseline.setVisible(is_staged)
+        has_baseline_picker = is_staged or is_hit
+        self.baseline_title.setVisible(has_baseline_picker)
+        self.baseline_path_label.setVisible(has_baseline_picker)
+        self.btn_choose_baseline.setVisible(has_baseline_picker)
+        self.btn_clear_baseline.setVisible(has_baseline_picker)
         self.baseline_stage_label.setVisible(is_staged)
         self.baseline_stage_selector.setVisible(is_staged)
-        self.btn_choose_baseline.setEnabled(is_staged and self.btn_start.isEnabled())
+        self.btn_choose_baseline.setEnabled(has_baseline_picker and self.btn_start.isEnabled())
         self.btn_clear_baseline.setEnabled(
-            is_staged and self.btn_start.isEnabled() and self._staged_baseline_path is not None
+            has_baseline_picker and self.btn_start.isEnabled() and self._baseline_model_path is not None
         )
         self.baseline_stage_selector.setEnabled(
-            is_staged and self.btn_start.isEnabled() and self._staged_baseline_path is not None
+            is_staged and self.btn_start.isEnabled() and self._baseline_model_path is not None
         )
         self.total_steps_label.setText(
             "Total Timesteps (fixed: 1,100,000)" if is_ppo else "Total Timesteps"
@@ -470,10 +498,10 @@ class OrionTrainerDashboard(QWidget):
         self.output_model_title.setText(
             "Final PPO Model"
             if is_ppo
-            else "Square Route SAC Model"
-            if is_square
             else "Puck X Alignment SAC Model"
             if is_puck_x
+            else "Puck Hit SAC Model"
+            if is_hit
             else "Staged SAC Checkpoint Prefix"
             if is_staged
             else "Output Model"
@@ -481,28 +509,29 @@ class OrionTrainerDashboard(QWidget):
         self.output_path_label.setText(
             self._ppo_output_path
             if is_ppo
-            else self._square_output_path
-            if is_square
             else self._puck_alignment_output_path
             if is_puck_x
+            else self._hit_output_path
+            if is_hit
             else self._staged_output_path
             if is_staged
             else self._sac_output_path
         )
         self.loss_label.setText("Value loss: --" if is_ppo else "Critic loss: --")
-        if is_square:
-            self.mode_hint_label.setText(
-                "Trains a 12D SAC policy to follow a 36 cm clockwise rounded-square "
-                "route in the robot's half. The saved model can be selected in Live View."
-            )
-        elif is_puck_x:
+        if is_puck_x:
             self.mode_hint_label.setText(
                 "Trains a 12D SAC policy to align the robot's physical X (table width) "
                 "with the puck's X at up to 500 mm/s while holding physical Y (table length) near a fixed point."
             )
+        elif is_hit:
+            self.mode_hint_label.setText(
+                "Trains the robot to strike the puck hard toward the opponent's goal. "
+                "Optionally initializes from a compatible trained SAC baseline."
+            )
         elif is_staged:
             self.mode_hint_label.setText(
-                "Trains two SAC phases: alignment (20%) and safe approach (80%). "
+                "Trains two SAC phases: puck alignment (20%) followed by alignment "
+                "with a moving puck (80%). "
                 "Optionally select a compatible trained SAC baseline and choose which "
                 "stage to resume. Uses CUDA when available; staged models are capped "
                 "at 500 mm/s per axis."
@@ -516,10 +545,10 @@ class OrionTrainerDashboard(QWidget):
         self.status_label.setText(
             "Ready for PPO curriculum"
             if is_ppo
-            else "Ready for square-route SAC training"
-            if is_square
             else "Ready for puck-X alignment SAC training"
             if is_puck_x
+            else "Ready for puck-hit SAC training"
+            if is_hit
             else "Ready for staged SAC skill training"
             if is_staged
             else "Ready for SAC training"
@@ -551,8 +580,56 @@ class OrionTrainerDashboard(QWidget):
         self.status_label.setText(message)
 
     def _on_worker_finished(self) -> None:
+        self._cpu_timer.stop()
+        if psutil is not None:
+            self._update_cpu_usage()
         self._set_training_controls(running=False)
         self.btn_pause.setText("PAUSE")
+
+    def _start_cpu_monitor(self) -> None:
+        if psutil is None:
+            self.cpu_usage_label.setText("Training CPU: install psutil to show core usage")
+            return
+        try:
+            self._cpu_root_process = psutil.Process(os.getpid())
+            self._cpu_processes = {self._cpu_root_process.pid: self._cpu_root_process}
+            self._cpu_root_process.cpu_percent(interval=None)  # Prime the one-second sampler.
+            self.cpu_usage_label.setText(
+                f"Training CPU: sampling | parallel environments: {self.parallel_envs_input.value()}"
+            )
+            self._cpu_timer.start()
+        except psutil.Error:
+            self.cpu_usage_label.setText("Training CPU: unavailable")
+
+    def _update_cpu_usage(self) -> None:
+        if psutil is None or self._cpu_root_process is None:
+            return
+        try:
+            current_processes = [
+                self._cpu_root_process,
+                *self._cpu_root_process.children(recursive=True),
+            ]
+            for process in current_processes:
+                self._cpu_processes.setdefault(process.pid, process)
+            active = {}
+            total_percent = 0.0
+            for pid, process in self._cpu_processes.items():
+                try:
+                    if process.is_running():
+                        active[pid] = process
+                        total_percent += process.cpu_percent(interval=None)
+                except psutil.Error:
+                    continue
+            self._cpu_processes = active
+            displayed_percent = min(total_percent, 100.0 * self._logical_cpu_count)
+            used_cores = displayed_percent / 100.0
+            self.cpu_usage_label.setText(
+                f"Training CPU: {used_cores:.1f} / {self._logical_cpu_count} logical cores "
+                f"({displayed_percent:.0f}%) | "
+                f"parallel environments: {self.parallel_envs_input.value()}"
+            )
+        except psutil.Error:
+            self.cpu_usage_label.setText("Training CPU: unavailable")
 
     def closeEvent(self, event) -> None:
         worker = self.trainer_worker

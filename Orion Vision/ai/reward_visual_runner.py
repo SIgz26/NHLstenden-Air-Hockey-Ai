@@ -26,7 +26,6 @@ from PyQt5.QtWidgets import (
 from ai.air_hockey_env import AirHockeyGymEnv
 from ai.puck_x_alignment_env import PuckXAlignmentEnv
 from ai.sac_skill_envs import ApproachPuckEnv, DirectedHitEnv, GentleContactEnv
-from ai.square_route_env import SquareRouteEnv
 from core.coordinate_contract import xy_action_to_velocity_mps
 from ui.widgets.digital_twin_widget import DigitalTwinWidget
 
@@ -369,34 +368,6 @@ def build_reward_scenarios() -> list[RewardScenario]:
             factory=lambda: PuckXAlignmentEnv(seed=7),
             setup_fn=setup_alignment,
             policy_fn=policy_alignment,
-        )
-    )
-
-    # 6. SquareRouteEnv scenario
-    def setup_square(env: SquareRouteEnv) -> None:
-        env._robot_position[:] = env._route[0]
-        env._robot_velocity[:] = (0.0, 0.0)
-        env._previous_route_error = env._route_projection(env._robot_position)[0]
-
-    def policy_square(env: SquareRouteEnv, _s: int, _st: dict) -> np.ndarray:
-        _err, pt, tan = env._route_projection(env._robot_position)
-        desired = tan * env.TARGET_ROUTE_SPEED_MPS + (pt - env._robot_position) * 4.0
-        return np.asarray(
-            [np.clip(desired[1] / 1.5, -1.0, 1.0), np.clip(desired[0] / 1.8, -1.0, 1.0)],
-            dtype=np.float32,
-        )
-
-    scenarios.append(
-        RewardScenario(
-            group_id="square",
-            group_title="6. SquareRouteEnv",
-            file_label="ai/square_route_env.py",
-            scenario_title="Afgerond vierkant met de klok mee (0.35 m/s)",
-            description="Robot volgt het afgeronde vierkant met de klok mee en scoort doorlopend clockwise_progress.",
-            max_steps=320,
-            factory=lambda: SquareRouteEnv(seed=7),
-            setup_fn=setup_square,
-            policy_fn=policy_square,
         )
     )
 

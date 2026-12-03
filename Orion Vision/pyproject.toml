@@ -9,6 +9,7 @@ dependencies = [
     "numpy",
     "opencv-contrib-python>=5.0.0.93",
     "pandas",
+    "psutil",
     "pyqt5>=5.15.11",
     "seaborn",
     "stable-baselines3>=2.9.0",

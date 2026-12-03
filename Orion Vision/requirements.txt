@@ -4,6 +4,7 @@ numpy
 numpy
 opencv-contrib-python
 pandas
+psutil
 PyQt5
 pytest
 seaborn

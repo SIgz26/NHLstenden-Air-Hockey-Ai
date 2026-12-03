@@ -14,16 +14,17 @@ import numpy as np
 from PyQt5.QtCore import QThread, pyqtSignal
 from stable_baselines3.common.callbacks import BaseCallback, CallbackList, EvalCallback
 from stable_baselines3.common.env_util import make_vec_env
+from stable_baselines3.common.vec_env import SubprocVecEnv
 
-from ai.puck_x_alignment_env import PuckXAlignmentEnv
+from ai.puck_x_alignment_env import MovingPuckXAlignmentEnv, PuckXAlignmentEnv
 from ai.sac_controller import get_torch_runtime
-from ai.sac_skill_envs import ApproachPuckEnv
 
 logger = logging.getLogger(__name__)
+EVAL_INTERVAL_TIMESTEPS = 50_000
 
 
 class SACSkillTrainerWorker(QThread):
-    """Train puck alignment and safe approach skills in order."""
+    """Train puck alignment first, then track a moving puck."""
 
     progress_changed = pyqtSignal(int, int)
     metrics_updated = pyqtSignal(float, float, float)
@@ -35,7 +36,7 @@ class SACSkillTrainerWorker(QThread):
 
     STAGES = (
         ("Stage 1: Puck X alignment", PuckXAlignmentEnv, "puck_x_alignment_500mm_s"),
-        ("Stage 2: Safe approach", ApproachPuckEnv, "staged_hockey_500mm_s"),
+        ("Stage 2: Moving puck X alignment", MovingPuckXAlignmentEnv, "puck_x_alignment_500mm_s"),
     )
     STAGE_WEIGHTS = (0.20, 0.80)
 
@@ -46,7 +47,7 @@ class SACSkillTrainerWorker(QThread):
         buffer_size: int = 200_000,
         output_path: str | Path = "models/staged_sac_skills.zip",
         baseline_path: str | Path | None = None,
-        baseline_stage: int = 2,
+        baseline_stage: int = 1,
         n_envs: int = 4,
         parent=None,
     ) -> None:
@@ -134,7 +135,21 @@ class SACSkillTrainerWorker(QThread):
                     break
                 self.stage_changed.emit(stage_label)
                 self.status_changed.emit(f"{stage_label} running on {device_label}")
-                self._env = make_vec_env(env_class, n_envs=self.n_envs)
+                if self.n_envs > 1:
+                    try:
+                        self._env = make_vec_env(
+                            env_class,
+                            n_envs=self.n_envs,
+                            vec_env_cls=SubprocVecEnv,
+                        )
+                    except Exception as exc:
+                        logger.warning(
+                            "Subprocess skill envs failed; using sequential envs instead (%s)",
+                            exc,
+                        )
+                        self._env = make_vec_env(env_class, n_envs=self.n_envs)
+                else:
+                    self._env = make_vec_env(env_class, n_envs=1)
                 eval_env = env_class(seed=(int(run_id) + stage_index + 1) % (2**31 - 1))
                 best_dir = run_dir / f"stage{stage_index + 1}" / "best"
                 eval_log_dir = run_dir / f"stage{stage_index + 1}" / "eval"
@@ -225,7 +240,7 @@ class SACSkillTrainerWorker(QThread):
                     eval_env,
                     best_model_save_path=str(best_dir),
                     log_path=str(eval_log_dir),
-                    eval_freq=max(10_000 // self.n_envs, 1),
+                    eval_freq=max(EVAL_INTERVAL_TIMESTEPS // self.n_envs, 1),
                     n_eval_episodes=5,
                     deterministic=True,
                     render=False,
@@ -248,7 +263,7 @@ class SACSkillTrainerWorker(QThread):
                     0, int(self._model.num_timesteps) - stage_start
                 )
                 best_checkpoint = best_dir / "best_model.zip"
-                stage_suffix = ("alignment", "approach")[stage_index]
+                stage_suffix = ("alignment", "moving_puck_alignment")[stage_index]
                 stage_output = output_path.with_name(
                     f"{output_path.stem}_stage{stage_index + 1}_{stage_suffix}.zip"
                 )

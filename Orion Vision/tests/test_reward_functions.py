@@ -17,7 +17,6 @@ from ai.air_hockey_env import AirHockeyGymEnv
 from ai.puck_x_alignment_env import PuckXAlignmentEnv
 from ai.reward_visual_runner import build_reward_scenarios
 from ai.sac_skill_envs import ApproachPuckEnv, DirectedHitEnv, GentleContactEnv
-from ai.square_route_env import SquareRouteEnv
 
 
 def test_tailgating_separating_puck_does_not_award_robot_contact():
@@ -169,7 +168,7 @@ def test_directed_hit_env_prefers_aligned_goal_shot_and_continues_after_contact(
     assert aligned_reward > backward_reward
 
 
-def test_puck_x_alignment_omits_uncontrollable_y_constants_and_square_route_runs():
+def test_puck_x_alignment_omits_uncontrollable_y_constants():
     align_env = PuckXAlignmentEnv(seed=7)
     align_env.reset(seed=7)
     _, _, _, _, align_info = align_env.step(np.asarray([0.5, 0.0], dtype=np.float32))
@@ -177,17 +176,6 @@ def test_puck_x_alignment_omits_uncontrollable_y_constants_and_square_route_runs
     assert "hold_y_velocity" not in align_info["reward_components"]
     assert "x_alignment" in align_info["reward_components"]
     align_env.close()
-
-    route_env = SquareRouteEnv(seed=7)
-    route_env.reset(seed=7)
-    _, route_reward, terminated, truncated, route_info = route_env.step(
-        np.asarray([0.2, 0.2], dtype=np.float32)
-    )
-    assert np.isfinite(route_reward)
-    assert not terminated
-    assert not truncated
-    assert "clockwise_progress" in route_info["reward_components"]
-    route_env.close()
 
 
 def test_visual_reward_scenarios_run_and_render_in_digital_twin():
@@ -198,13 +186,13 @@ def test_visual_reward_scenarios_run_and_render_in_digital_twin():
     window = RewardSimulationReviewWindow(test_summary="pytest smoke check")
     try:
         scenarios = build_reward_scenarios()
-        assert len(scenarios) >= 6
+        assert len(scenarios) >= 5
         for index in range(len(window.scenarios)):
             window._load_scenario(index)
             for _ in range(5):
                 window._on_tick()
             window._set_approval("approved")
-        assert len(window.approvals) == 6
+        assert len(window.approvals) == len(window.scenarios)
     finally:
         window.close()
         app.processEvents()
