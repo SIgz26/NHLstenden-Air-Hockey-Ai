@@ -165,12 +165,16 @@ class LiveSACController:
                 action_profile = str(profile_data.get("action_profile", "default"))
             except (OSError, ValueError, AttributeError) as exc:
                 raise ValueError(f"Invalid model control profile {profile_path}: {exc}") from exc
-        if action_profile not in ("default", "puck_x_alignment"):
+        if action_profile not in (
+            "default",
+            "puck_x_alignment",
+            "staged_hockey_200mm_s",
+        ):
             raise ValueError(f"Unsupported model action profile: {action_profile}")
-        if action_profile == "puck_x_alignment" and (
+        if action_profile != "default" and (
             self.algorithm != "sac" or observation_shape != (12,)
         ):
-            raise ValueError("The puck-X alignment action profile requires a 12D SAC model")
+            raise ValueError("Task-specific action profiles require a 12D SAC model")
 
         self.model = model
         self.action_profile = action_profile
@@ -188,6 +192,10 @@ class LiveSACController:
         if self.action_profile == "puck_x_alignment":
             self.observation_adapter_status += (
                 "; puck-X profile active (PLC X capped at 200 mm/s, PLC Y locked to 0)"
+            )
+        elif self.action_profile == "staged_hockey_200mm_s":
+            self.observation_adapter_status += (
+                "; staged-SAC profile active (PLC X/Y capped at 200 mm/s per axis)"
             )
 
     def _model_observation(self, observation: Any) -> Any:

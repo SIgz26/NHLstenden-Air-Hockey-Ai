@@ -1477,6 +1477,10 @@ class OrionLiveDashboard(QWidget):
                 vx_mm_s, vy_mm_s = SACAgentWorker._to_plc_puck_x_alignment_velocity(
                     action_x, action_y
                 )
+            elif getattr(self.sac_controller, "action_profile", "default") == "staged_hockey_200mm_s":
+                vx_mm_s, vy_mm_s = SACAgentWorker._to_plc_staged_sac_velocity(
+                    action_x, action_y
+                )
             else:
                 vx_mm_s, vy_mm_s = SACAgentWorker._to_plc_xy_velocity(
                     action_x, action_y

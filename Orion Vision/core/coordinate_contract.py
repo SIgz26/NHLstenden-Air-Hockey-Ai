@@ -34,6 +34,7 @@ MAX_RELATIVE_SPEED_MPS = PUCK_MAX_SPEED_MPS + MOTOR_MAX_SPEED_MPS
 
 # Dedicated low-speed profile for the puck-X alignment transfer experiment.
 PUCK_X_ALIGNMENT_MAX_X_SPEED_MPS = 0.2
+STAGED_SAC_MAX_AXIS_SPEED_MPS = 0.2
 
 # Physical PLC travel and its safe play limits, in millimeters.
 PLC_X_PHYSICAL_BOUNDS_MM = (-462.5, 462.5)
@@ -255,6 +256,22 @@ def puck_x_alignment_action_to_plc_velocity_mm_s(
 ) -> tuple[float, float]:
     """Map alignment action to PLC X/Y mm/s, with Y locked and X capped."""
     length_width_speed = puck_x_alignment_action_to_velocity_mps(action)
+    return float(length_width_speed[1] * 1000.0), float(length_width_speed[0] * 1000.0)
+
+
+def staged_sac_action_to_velocity_mps(action: Sequence[float]) -> np.ndarray:
+    """Map staged-policy physical [X,Y] action to [length,width] at <=0.2 m/s."""
+    action_xy = np.clip(_vector2(action, "action"), -1.0, 1.0)
+    width_speed = float(action_xy[0]) * STAGED_SAC_MAX_AXIS_SPEED_MPS
+    length_speed = float(action_xy[1]) * STAGED_SAC_MAX_AXIS_SPEED_MPS
+    return np.asarray((length_speed, width_speed), dtype=np.float64)
+
+
+def staged_sac_action_to_plc_velocity_mm_s(
+    action: Sequence[float],
+) -> tuple[float, float]:
+    """Map staged physical [X,Y] action to bounded PLC X/Y targets in mm/s."""
+    length_width_speed = staged_sac_action_to_velocity_mps(action)
     return float(length_width_speed[1] * 1000.0), float(length_width_speed[0] * 1000.0)
 
 
