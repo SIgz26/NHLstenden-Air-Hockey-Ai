@@ -15,7 +15,7 @@ from core.coordinate_contract import (
 
 
 class ApproachPuckEnv(AirHockeyGymEnv):
-    """Approach a stationary puck and stop at a safe distance without contact."""
+    """Navigate behind a stationary puck and stop at a safe distance."""
 
     APPROACH_GAP_M = 0.14
     ROBOT_START_LENGTH_M = -0.76
@@ -27,14 +27,65 @@ class ApproachPuckEnv(AirHockeyGymEnv):
 
     def reset(self, *, seed: int | None = None, options: dict | None = None):
         super().reset(seed=seed, options=options)
-        puck_length = self._rng.uniform(-0.50, -0.20)
-        puck_width = self._rng.uniform(-0.28, 0.28)
+        self._start_scenario = str(
+            self._rng.choice(("behind", "side", "ahead"), p=(0.25, 0.25, 0.50))
+        )
+        # In ahead-start episodes, keep the puck deep enough in our half that
+        # the robot can begin safely in front of it within its legal bounds.
+        puck_length = (
+            self._rng.uniform(-0.60, -0.46)
+            if self._start_scenario == "ahead"
+            else self._rng.uniform(-0.50, -0.20)
+        )
+        # Leave room on either side so starts in front of the puck have a
+        # reachable, collision-free route around it.
+        puck_width = self._rng.uniform(-0.20, 0.20)
         self._puck_position[:] = (puck_length, puck_width)
         self._puck_velocity[:] = 0.0
-        self._robot_position[:] = (
-            np.clip(self.ROBOT_START_LENGTH_M, *ROBOT_LENGTH_BOUNDS_M),
-            self._rng.uniform(-0.36, 0.36),
-        )
+        robot_length_min = ROBOT_LENGTH_BOUNDS_M[0]
+        robot_length_max = min(ROBOT_LENGTH_BOUNDS_M[1], -0.02)
+        for _ in range(32):
+            if self._start_scenario == "behind":
+                candidate = np.asarray(
+                    (
+                        self._rng.uniform(robot_length_min, puck_length - 0.22),
+                        self._rng.uniform(-0.34, 0.34),
+                    ),
+                    dtype=np.float64,
+                )
+            elif self._start_scenario == "side":
+                side = -1.0 if self._rng.random() < 0.5 else 1.0
+                candidate = np.asarray(
+                    (
+                        puck_length + self._rng.uniform(-0.05, 0.05),
+                        puck_width + side * self._rng.uniform(0.16, 0.24),
+                    ),
+                    dtype=np.float64,
+                )
+            else:
+                candidate = np.asarray(
+                    (
+                        min(
+                            puck_length + self._rng.uniform(0.18, 0.34),
+                            robot_length_max,
+                        ),
+                        puck_width + self._rng.uniform(-0.06, 0.06),
+                    ),
+                    dtype=np.float64,
+                )
+            candidate[0] = np.clip(candidate[0], robot_length_min, robot_length_max)
+            candidate[1] = np.clip(candidate[1], *ROBOT_WIDTH_BOUNDS_M)
+            if np.linalg.norm(candidate - self._puck_position) > (
+                self.MALLET_PUCK_COLLISION_DISTANCE_M + 0.06
+            ):
+                self._robot_position[:] = candidate
+                break
+        else:
+            self._start_scenario = "behind"
+            self._robot_position[:] = (
+                np.clip(self.ROBOT_START_LENGTH_M, *ROBOT_LENGTH_BOUNDS_M),
+                self._rng.uniform(-0.36, 0.36),
+            )
         self._robot_velocity[:] = 0.0
         self._approach_target[:] = (
             np.clip(puck_length - self.APPROACH_GAP_M, *ROBOT_LENGTH_BOUNDS_M),
@@ -55,28 +106,35 @@ class ApproachPuckEnv(AirHockeyGymEnv):
         progress = self._previous_approach_distance - distance
         self._previous_approach_distance = distance
         speed = float(np.linalg.norm(self._robot_velocity))
+        puck_distance = float(np.linalg.norm(self._puck_position - self._robot_position))
+        puck_contact = puck_distance <= self.MALLET_PUCK_COLLISION_DISTANCE_M
         reward_components = {
-            "approach_distance": -2.0 * distance,
+            "approach_distance": -0.5 * distance,
             "approach_progress": 4.0 * progress,
             "settle_at_target": -0.25 * speed,
             "effort": -0.01 * float(np.sum(np.square(action))),
         }
-        reached = distance <= 0.025 and speed <= 0.04
-        if reached:
-            reward_components["safe_stop_bonus"] = 1.0
+        reached = (not puck_contact) and distance <= 0.025 and speed <= 0.04
+        if puck_contact:
+            reward_components["puck_collision_penalty"] = -2.0
+        elif reached:
+            reward_components["safe_stop_bonus"] = 2.0
         reward = float(sum(reward_components.values()))
         self._steps += 1
         self._episode_return += reward
         self._observation = self._make_observation()
+        terminated = bool(reached or puck_contact)
         truncated = self._steps >= self.max_episode_steps
         info = {
             "episode_return": self._episode_return,
             "approach_distance_m": distance,
             "safe_stop": reached,
+            "puck_contact": puck_contact,
+            "start_scenario": self._start_scenario,
             "robot_speed_mps": speed,
             "reward_components": reward_components,
         }
-        return self._observation.copy(), reward, reached, truncated, info
+        return self._observation.copy(), reward, terminated, truncated, info
 
 
 class ContactTaskEnv(AirHockeyGymEnv):
@@ -131,12 +189,12 @@ class GentleContactEnv(ContactTaskEnv):
         action, contact, relative_speed, _delta, truncated = self._apply_hockey_step(action)
         distance_after = float(np.linalg.norm(self._puck_position - self._robot_position))
         reward_components = {
-            "approach_distance": -1.5 * distance_after,
+            "approach_distance": -0.02 * distance_after,
             "approach_progress": 2.0 * (distance_before - distance_after),
-            "effort": -0.01 * float(np.sum(np.square(action))),
+            "effort": -0.005 * float(np.sum(np.square(action))),
         }
         if contact:
-            reward_components["gentle_contact"] = 1.0 / (1.0 + relative_speed)
+            reward_components["gentle_contact"] = 4.0 / (1.0 + 4.0 * relative_speed)
         reward = float(sum(reward_components.values()))
         self._episode_return += reward
         info = {
@@ -150,7 +208,11 @@ class GentleContactEnv(ContactTaskEnv):
 
 
 class DirectedHitEnv(ContactTaskEnv):
-    """Contact the puck and impart velocity toward the center of the far goal."""
+    """Find a useful striking position and keep playing until a goal or timeout."""
+
+    SETUP_GAP_M = 0.06
+    SETUP_PROGRESS_WEIGHT = 1.0
+    GOAL_REWARD = 10.0
 
     def reset(self, *, seed: int | None = None, options: dict | None = None):
         super().reset(seed=seed, options=options)
@@ -158,44 +220,105 @@ class DirectedHitEnv(ContactTaskEnv):
         puck_width = self._rng.uniform(-0.18, 0.18)
         self._puck_position[:] = (puck_length, puck_width)
         self._puck_velocity[:] = 0.0
-        self._robot_position[:] = (
-            np.clip(puck_length - 0.18, *ROBOT_LENGTH_BOUNDS_M),
-            np.clip(puck_width + self._rng.uniform(-0.07, 0.07), *ROBOT_WIDTH_BOUNDS_M),
-        )
+        # Vary the mallet's initial position across the robot half. Some starts
+        # are already behind the puck; others require lateral/forward setup.
+        # Keep a safe puck gap so reset never starts with an accidental impact.
+        robot_length_min = ROBOT_LENGTH_BOUNDS_M[0]
+        robot_length_max = min(ROBOT_LENGTH_BOUNDS_M[1], -0.02)
+        for _ in range(32):
+            candidate = np.asarray(
+                (
+                    self._rng.uniform(robot_length_min, robot_length_max),
+                    self._rng.uniform(*ROBOT_WIDTH_BOUNDS_M),
+                ),
+                dtype=np.float64,
+            )
+            if np.linalg.norm(candidate - self._puck_position) > (
+                self.MALLET_PUCK_COLLISION_DISTANCE_M + 0.06
+            ):
+                self._robot_position[:] = candidate
+                break
+        else:
+            self._robot_position[:] = (
+                np.clip(puck_length - 0.20, *ROBOT_LENGTH_BOUNDS_M),
+                np.clip(puck_width, *ROBOT_WIDTH_BOUNDS_M),
+            )
         self._robot_velocity[:] = 0.0
+        self._previous_setup_distance = self._setup_distance()
         self._steps = 0
         self._episode_return = 0.0
         self._observation = self._make_observation()
         return self._observation.copy(), {}
 
+    def _setup_distance(self) -> float:
+        """Distance from mallet to a point behind the puck, relative to goal."""
+        to_goal = np.asarray(
+            (self.FIELD_LENGTH_M / 2.0, 0.0), dtype=np.float64
+        ) - self._puck_position
+        goal_direction = to_goal / max(float(np.linalg.norm(to_goal)), 1e-9)
+        setup_position = self._puck_position - goal_direction * (
+            self.MALLET_PUCK_COLLISION_DISTANCE_M + self.SETUP_GAP_M
+        )
+        return float(np.linalg.norm(self._robot_position - setup_position))
+
     def step(self, action: np.ndarray):
-        distance_before = float(np.linalg.norm(self._puck_position - self._robot_position))
+        setup_distance_before = self._previous_setup_distance
         action, contact, _relative_speed, delta_velocity, truncated = self._apply_hockey_step(action)
-        distance_after = float(np.linalg.norm(self._puck_position - self._robot_position))
+        setup_distance_after = self._setup_distance()
         reward_components = {
-            "approach_distance": -0.8 * distance_after,
-            "approach_progress": 1.5 * (distance_before - distance_after),
-            "effort": -0.01 * float(np.sum(np.square(action))),
+            "time_cost": -0.002,
+            "effort": -0.005 * float(np.sum(np.square(action))),
         }
+        # Shape movement toward a striking position, but do not make the hit
+        # itself costly because the puck and the ideal setup point move on impact.
+        if not contact:
+            reward_components["setup_progress"] = self.SETUP_PROGRESS_WEIGHT * (
+                setup_distance_before - setup_distance_after
+            )
+        self._previous_setup_distance = setup_distance_after
         if contact:
             to_goal = np.asarray(
                 (self.FIELD_LENGTH_M / 2.0, 0.0), dtype=np.float64
             ) - self._puck_position
             goal_direction = to_goal / max(float(np.linalg.norm(to_goal)), 1e-9)
             useful_impulse = float(np.dot(delta_velocity, goal_direction))
-            reward_components["aimed_hit"] = float(
-                np.clip(useful_impulse, -1.0, 2.0)
+            # Keep a poor first attempt from creating a large negative signal.
+            # Good forward impulse still earns substantially more reward.
+            reward_components["aimed_hit"] = 2.0 * float(
+                np.clip(useful_impulse, -0.25, 2.0)
             )
-            reward_components["contact"] = 0.5
+            reward_components["contact_attempt"] = 0.75
+            if useful_impulse > 0.1:
+                reward_components["contact"] = 0.5
+
+        goal_opening_half = self.GOAL_WIDTH_M / 2.0 - self.PUCK_RADIUS_M
+        half_length = self.FIELD_LENGTH_M / 2.0
+        scored_for = (
+            self._puck_position[0] >= half_length - self.PUCK_RADIUS_M
+            and abs(self._puck_position[1]) <= goal_opening_half
+        )
+        scored_against = (
+            self._puck_position[0] <= -half_length + self.PUCK_RADIUS_M
+            and abs(self._puck_position[1]) <= goal_opening_half
+        )
+        if scored_for:
+            reward_components["goal_for"] = self.GOAL_REWARD
+        elif scored_against:
+            reward_components["goal_against"] = -self.GOAL_REWARD
         reward = float(sum(reward_components.values()))
         self._episode_return += reward
+        terminated = bool(scored_for or scored_against)
+        truncated = bool(truncated and not terminated)
         info = {
             "episode_return": self._episode_return,
             "robot_contact": contact,
             "puck_velocity_change_mps": delta_velocity.copy(),
+            "setup_distance_m": setup_distance_after,
+            "goal_scored": bool(scored_for or scored_against),
+            "scored_for": "robot" if scored_for else "opponent" if scored_against else None,
             "reward_components": reward_components,
         }
-        return self._observation.copy(), reward, contact, truncated, info
+        return self._observation.copy(), reward, terminated, truncated, info
 
 
 def _validated_action(action: np.ndarray) -> np.ndarray:

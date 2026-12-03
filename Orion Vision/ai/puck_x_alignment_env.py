@@ -90,20 +90,19 @@ class PuckXAlignmentEnv(AirHockeyGymEnv):
         )
         error_progress = previous_effective_error - effective_error
         self._previous_alignment_error = alignment_error
-        length_error = abs(float(self._robot_position[0]) - self.ROBOT_Y_ANCHOR_M)
         lateral_speed = float(self._robot_velocity[1])
-        longitudinal_speed = float(self._robot_velocity[0])
         normalized_acceleration = float(
             np.linalg.norm(self._robot_velocity - previous_velocity)
             / max(MALLET_MAX_ACCELERATION_MPS2 * CONTROL_DT_S, 1e-9)
         )
         settle_weight = 0.8 if alignment_error <= 0.03 else 0.2
 
+        # Physical Y velocity is locked to zero by puck_x_alignment_500_action_to_velocity_mps,
+        # so only action[1] needs regularization; omitting uncontrollable Y position noise
+        # keeps episode returns comparable across resets.
         reward_components = {
             "x_alignment": -4.0 * effective_error,
             "alignment_progress": 1.5 * error_progress,
-            "hold_y_position": -6.0 * length_error,
-            "hold_y_velocity": -0.2 * abs(longitudinal_speed),
             "settle_on_target": -settle_weight * abs(lateral_speed),
             "avoid_y_action": -0.3 * float(action[1] ** 2),
             "action_effort": -0.08 * float(action[0] ** 2),

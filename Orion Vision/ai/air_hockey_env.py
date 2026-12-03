@@ -61,6 +61,44 @@ class AirHockeyGymEnv(gym.Env[np.ndarray, np.ndarray]):
     """
 
     REWARD_MODES = ("aggressive", "balanced", "defensive")
+    REWARD_PROFILES = {
+        "aggressive": {
+            "base": -0.02,
+            "clear_bonus": 0.8,
+            "robot_contact": 0.6,
+            "forward_impulse_weight": 0.7,
+            "goal_for": 60.0,
+            "goal_against": -40.0,
+            "wall_penalty": 0.05,
+            "defensive_alignment": 0.004,
+            "home_bonus": 0.004,
+            "opponent_contact_penalty": 0.05,
+        },
+        "balanced": {
+            "base": -0.02,
+            "clear_bonus": 1.0,
+            "robot_contact": 0.45,
+            "forward_impulse_weight": 0.5,
+            "goal_for": 50.0,
+            "goal_against": -50.0,
+            "wall_penalty": 0.05,
+            "defensive_alignment": 0.008,
+            "home_bonus": 0.008,
+            "opponent_contact_penalty": 0.10,
+        },
+        "defensive": {
+            "base": -0.02,
+            "clear_bonus": 1.2,
+            "robot_contact": 0.35,
+            "forward_impulse_weight": 0.35,
+            "goal_for": 45.0,
+            "goal_against": -65.0,
+            "wall_penalty": 0.06,
+            "defensive_alignment": 0.012,
+            "home_bonus": 0.012,
+            "opponent_contact_penalty": 0.15,
+        },
+    }
     metadata = {"render_modes": []}
 
     FIELD_LENGTH_M = CONTRACT_FIELD_LENGTH_M
@@ -116,6 +154,7 @@ class AirHockeyGymEnv(gym.Env[np.ndarray, np.ndarray]):
         self._steps = 0
         self._episode_return = 0.0
         self._previous_robot_puck_distance = 0.0
+        self._robot_touched_puck_recently = False
         self._observation = np.zeros(12, dtype=np.float32)
         self.opponent = self._build_opponent(self.opponent_type)
 
@@ -200,15 +239,16 @@ class AirHockeyGymEnv(gym.Env[np.ndarray, np.ndarray]):
         self._previous_robot_puck_distance = float(
             np.linalg.norm(self._puck_position - self._robot_position)
         )
+        self._robot_touched_puck_recently = False
         self._observation = self._make_observation()
         return self._observation.copy(), {}
 
     def step(self, action: np.ndarray):
-        target_velocity = xy_action_to_velocity_mps(action)
+        raw_target_velocity = xy_action_to_velocity_mps(action)
         target_velocity = apply_nuc_edge_guard(
             self._robot_position,
             self._robot_velocity,
-            target_velocity,
+            raw_target_velocity,
         )
         # Apply this policy action during this step. Mallet acceleration and
         # speed limits still model actuator dynamics without an extra hidden
@@ -248,17 +288,28 @@ class AirHockeyGymEnv(gym.Env[np.ndarray, np.ndarray]):
         self._puck_velocity *= 1.0 - self.PUCK_AIR_FRICTION * self.DT
 
         # Bewaar relatieve snelheid voor impact berekening
-        rel_vel_before = np.linalg.norm(self._robot_velocity - self._puck_velocity)
+        rel_vel_before = float(np.linalg.norm(self._robot_velocity - self._puck_velocity))
         puck_forward_speed_before_contact = float(self._puck_velocity[0])
 
         robot_contact = self._resolve_mallet_puck_collision(self._robot_position, self._robot_velocity)
+        puck_forward_speed_after_contact = float(self._puck_velocity[0])
         forward_impulse = (
-            max(0.0, float(self._puck_velocity[0]) - puck_forward_speed_before_contact)
+            max(0.0, puck_forward_speed_after_contact - puck_forward_speed_before_contact)
+            if robot_contact
+            else 0.0
+        )
+        backward_impulse = (
+            max(0.0, puck_forward_speed_before_contact - puck_forward_speed_after_contact)
             if robot_contact
             else 0.0
         )
         opponent_contact = self._resolve_mallet_puck_collision(self._opponent_position, self._opponent_velocity)
         self._resolve_puck_walls()
+
+        if robot_contact:
+            self._robot_touched_puck_recently = True
+        if opponent_contact:
+            self._robot_touched_puck_recently = False
 
         # 3. Status updates
         goal_opening_half = self.GOAL_WIDTH_M / 2.0 - self.PUCK_RADIUS_M
@@ -266,134 +317,30 @@ class AirHockeyGymEnv(gym.Env[np.ndarray, np.ndarray]):
         scored_left = (self._puck_position[0] <= -half_length + self.PUCK_RADIUS_M and abs(self._puck_position[1]) <= goal_opening_half)
         current_robot_puck_distance = float(np.linalg.norm(self._puck_position - self._robot_position))
 
-        # ----------------------------------------------------------------------
-        # VERBETERDE REWARD PROFIELEN (Sessie 03)
-        # ----------------------------------------------------------------------
-        reward_profile = {
-            "aggressive": {
-                "base": -0.01,
-                "clear_bonus": 1.0,
-                "robot_contact": 0.6,
-                "goal_for": 50.0,
-                "goal_against": -50.0,
-                "wall_penalty": 0.05,
-                "defensive_alignment": 0.02,
-                "opponent_contact_penalty": 0.10,
-            },
-            "balanced": {
-                "base": -0.01,
-                "clear_bonus": 1.0,
-                "robot_contact": 0.5,
-                "goal_for": 50.0,
-                "goal_against": -50.0,
-                "wall_penalty": 0.05,
-                "defensive_alignment": 0.015,
-                "opponent_contact_penalty": 0.10,
-            },
-            "defensive": {
-                "base": -0.01,
-                "clear_bonus": 1.0,
-                "robot_contact": 0.4,
-                "goal_for": 50.0,
-                "goal_against": -50.0,
-                "wall_penalty": 0.05,
-                "defensive_alignment": 0.025,
-                "opponent_contact_penalty": 0.10,
-            },
-        }[self.reward_mode]
-
-        reward = float(reward_profile["base"])
-
-        active_clear = robot_contact or self._puck_velocity[0] > 0.5
-        if previous_puck_x < 0.0 and self._puck_position[0] >= 0.0 and active_clear:
-            reward += reward_profile["clear_bonus"]
-
-        if self._puck_position[0] < 0.0:
-            y_diff = abs(float(self._robot_position[1] - self._puck_position[1]))
-            alignment = max(0.0, 1.0 - (y_diff / half_width))
-            reward += reward_profile["defensive_alignment"] * alignment
-
-        # 1. Wand penalty & buffer voor zijwanden (Y-as uitersten)
-        # Voorkomt dat de robot tegen de zijrails van het H-portaal beukt of doordrukt
-        y_threshold = 0.08  # 8 cm bufferzone aan beide zijwanden
-        current_y_abs = abs(float(self._robot_position[1]))
-        if current_y_abs > (max_y - y_threshold):
-            y_proximity = (current_y_abs - (max_y - y_threshold)) / y_threshold
-            reward -= (reward_profile["wall_penalty"] * 2.5) * max(0.0, y_proximity)
-            pushing_into_side_wall = (self._robot_position[1] > 0.0 and applied_target_velocity[1] > 0.1) or (
-                self._robot_position[1] < 0.0 and applied_target_velocity[1] < -0.1
-            )
-            if pushing_into_side_wall:
-                reward -= 0.10 * (
-                    abs(applied_target_velocity[1]) / MALLET_LATERAL_MAX_SPEED_MPS
-                )
-
-        # 2a. Wand penalty voor voorwaartse middellijn grens (X = -0.15)
-        # Voorkomt dat de robot continu tegen het fysieke H-portaal / tegenstandergrens drukt
-        x_limit_front = ROBOT_LENGTH_BOUNDS_M[1]
-        front_threshold = 0.08
-        if self._robot_position[0] > (x_limit_front - front_threshold):
-            front_proximity = (self._robot_position[0] - (x_limit_front - front_threshold)) / front_threshold
-            reward -= (reward_profile["wall_penalty"] * 2.5) * max(0.0, front_proximity)
-            if applied_target_velocity[0] > 0.1:
-                reward -= 0.10 * (
-                    applied_target_velocity[0] / MALLET_FORWARD_MAX_SPEED_MPS
-                )
-
-        # 2b. Wand penalty voor achterwand / eigen doel (X = -half_length + MALLET_RADIUS_M)
-        # Voorkomt dat de robot achteruit tegen het eigen doel of mechanische eindstoppen beukt
-        x_limit_back = ROBOT_LENGTH_BOUNDS_M[0]
-        back_threshold = 0.08
-        if self._robot_position[0] < (x_limit_back + back_threshold):
-            back_proximity = ((x_limit_back + back_threshold) - self._robot_position[0]) / back_threshold
-            reward -= (reward_profile["wall_penalty"] * 2.5) * max(0.0, back_proximity)
-            if applied_target_velocity[0] < -0.1:
-                reward -= 0.10 * (
-                    abs(applied_target_velocity[0]) / MALLET_REVERSE_MAX_SPEED_MPS
-                )
-
-        if robot_contact:
-            impact_strength = 0.5 + min(1.0, rel_vel_before / 1.5)
-            reward += reward_profile["robot_contact"] * impact_strength
-            # Reward a useful forward change in puck velocity as well as
-            # contact, with fewer brittle thresholds than the old shot bonus.
-            reward += 0.5 * min(forward_impulse, 2.0)
-
-        # 3. Positionering als puck op de helft van de tegenstander is
-        if self._puck_position[0] >= 0.0:
-            if self._robot_position[0] > -0.35:
-                penalty = 0.02
-                if self._robot_position[0] > -0.25:
-                    penalty += 0.08 * ((self._robot_position[0] - (-0.25)) / 0.10)
-                reward -= penalty
-            elif self._robot_position[0] < -0.50:
-                home_x = -half_length * 0.70
-                dist_to_home = abs(float(self._robot_position[0] - home_x))
-                reward += 0.03 * max(0.0, 1.0 - (dist_to_home / 0.20))
-
-        # Lichte actie-regularisatie om verzadiging op maximale snelheden te dempen
-        action_sq = float(np.sum(np.square(np.clip(action, -1.0, 1.0))))
-        reward -= 0.005 * action_sq
-
-        near_back_wall = abs(float(self._robot_position[0] + half_length)) < 0.05
-        near_side_wall = abs(float(self._robot_position[1])) > (max_y - 0.05)
-        if (near_back_wall or near_side_wall) and np.linalg.norm(self._robot_velocity) < 0.05:
-            if previous_robot_puck_distance <= current_robot_puck_distance:
-                reward -= 0.02
-
-        if opponent_contact:
-            reward -= reward_profile["opponent_contact_penalty"]
-
-        if scored_right:
-            reward += reward_profile["goal_for"]
-        elif scored_left:
-            reward += reward_profile["goal_against"]
+        reward, reward_components = self._compute_step_reward(
+            action=action,
+            raw_target_velocity=raw_target_velocity,
+            previous_puck_x=previous_puck_x,
+            previous_robot_puck_distance=previous_robot_puck_distance,
+            current_robot_puck_distance=current_robot_puck_distance,
+            rel_vel_before=rel_vel_before,
+            robot_contact=robot_contact,
+            forward_impulse=forward_impulse,
+            backward_impulse=backward_impulse,
+            puck_forward_speed_after_contact=puck_forward_speed_after_contact,
+            opponent_contact=opponent_contact,
+            scored_right=scored_right,
+            scored_left=scored_left,
+            half_length=half_length,
+            half_width=half_width,
+            max_y=max_y,
+        )
 
         # Afsluiting step
         self._previous_robot_puck_distance = current_robot_puck_distance
         self._episode_return += reward
         self._observation = self._make_observation()
-        
+
         terminated = bool(scored_right or scored_left)
         truncated = self._steps >= self.max_episode_steps
 
@@ -403,9 +350,151 @@ class AirHockeyGymEnv(gym.Env[np.ndarray, np.ndarray]):
             "robot_contact": robot_contact,
             "opponent_contact": opponent_contact,
             "episode_return": self._episode_return,
+            "reward_components": reward_components,
         }
 
         return self._observation.copy(), float(reward), terminated, truncated, info
+
+    def _compute_step_reward(
+        self,
+        *,
+        action: np.ndarray,
+        raw_target_velocity: np.ndarray,
+        previous_puck_x: float,
+        previous_robot_puck_distance: float,
+        current_robot_puck_distance: float,
+        rel_vel_before: float,
+        robot_contact: bool,
+        forward_impulse: float,
+        backward_impulse: float,
+        puck_forward_speed_after_contact: float,
+        opponent_contact: bool,
+        scored_right: bool,
+        scored_left: bool,
+        half_length: float,
+        half_width: float,
+        max_y: float,
+    ) -> tuple[float, dict[str, float]]:
+        """Compute decomposed step reward from verified collision and boundary state."""
+        reward_profile = self.REWARD_PROFILES[self.reward_mode]
+        reward_components: dict[str, float] = {
+            "base": float(reward_profile["base"]),
+        }
+
+        if (
+            previous_puck_x < 0.0
+            and self._puck_position[0] >= 0.0
+            and self._robot_touched_puck_recently
+            and self._puck_velocity[0] > 0.3
+        ):
+            reward_components["clear_bonus"] = float(reward_profile["clear_bonus"])
+            self._robot_touched_puck_recently = False
+
+        if self._puck_position[0] < 0.0:
+            y_diff = abs(float(self._robot_position[1] - self._puck_position[1]))
+            alignment = max(0.0, 1.0 - (y_diff / half_width))
+            reward_components["defensive_alignment"] = (
+                reward_profile["defensive_alignment"] * alignment
+            )
+
+        wall_penalty_total = 0.0
+        wall_push_total = 0.0
+        # 1. Wand penalty & buffer voor zijwanden (Y-as uitersten)
+        y_threshold = 0.08
+        current_y_abs = abs(float(self._robot_position[1]))
+        if current_y_abs > (max_y - y_threshold):
+            y_proximity = (current_y_abs - (max_y - y_threshold)) / y_threshold
+            wall_penalty_total -= (reward_profile["wall_penalty"] * 2.5) * max(0.0, y_proximity)
+            pushing_into_side_wall = (
+                self._robot_position[1] > 0.0 and raw_target_velocity[1] > 0.1
+            ) or (self._robot_position[1] < 0.0 and raw_target_velocity[1] < -0.1)
+            if pushing_into_side_wall:
+                wall_push_total -= 0.10 * (
+                    abs(float(raw_target_velocity[1])) / MALLET_LATERAL_MAX_SPEED_MPS
+                )
+
+        # 2a. Wand penalty voor voorwaartse middellijn grens
+        x_limit_front = ROBOT_LENGTH_BOUNDS_M[1]
+        front_threshold = 0.08
+        if self._robot_position[0] > (x_limit_front - front_threshold):
+            front_proximity = (
+                self._robot_position[0] - (x_limit_front - front_threshold)
+            ) / front_threshold
+            wall_penalty_total -= (reward_profile["wall_penalty"] * 2.5) * max(
+                0.0, front_proximity
+            )
+            if raw_target_velocity[0] > 0.1:
+                wall_push_total -= 0.10 * (
+                    float(raw_target_velocity[0]) / MALLET_FORWARD_MAX_SPEED_MPS
+                )
+
+        # 2b. Wand penalty voor achterwand / eigen doel
+        x_limit_back = ROBOT_LENGTH_BOUNDS_M[0]
+        back_threshold = 0.08
+        if self._robot_position[0] < (x_limit_back + back_threshold):
+            back_proximity = (
+                (x_limit_back + back_threshold) - self._robot_position[0]
+            ) / back_threshold
+            wall_penalty_total -= (reward_profile["wall_penalty"] * 2.5) * max(
+                0.0, back_proximity
+            )
+            if raw_target_velocity[0] < -0.1:
+                wall_push_total -= 0.10 * (
+                    abs(float(raw_target_velocity[0])) / MALLET_REVERSE_MAX_SPEED_MPS
+                )
+
+        if wall_penalty_total:
+            reward_components["wall_proximity"] = wall_penalty_total
+        if wall_push_total:
+            reward_components["wall_push"] = wall_push_total
+
+        if robot_contact:
+            if forward_impulse > 0.0 or puck_forward_speed_after_contact > 0.0:
+                impact_strength = 0.5 + min(1.0, rel_vel_before / 1.5)
+                reward_components["robot_contact"] = (
+                    reward_profile["robot_contact"] * impact_strength
+                )
+                reward_components["forward_impulse"] = (
+                    reward_profile["forward_impulse_weight"] * min(forward_impulse, 2.0)
+                )
+            elif backward_impulse > 0.1 and puck_forward_speed_after_contact < 0.0:
+                reward_components["own_goal_hit_penalty"] = -0.25 * min(backward_impulse, 1.5)
+
+        # 3. Positionering als puck op de helft van de tegenstander is
+        if self._puck_position[0] >= 0.0:
+            if self._robot_position[0] > -0.35:
+                penalty = 0.02
+                if self._robot_position[0] > -0.25:
+                    penalty += 0.08 * ((self._robot_position[0] - (-0.25)) / 0.10)
+                reward_components["forward_wait_penalty"] = -penalty
+            elif self._robot_position[0] < -0.50:
+                home_x = -half_length * 0.70
+                dist_to_home = abs(float(self._robot_position[0] - home_x))
+                reward_components["home_positioning"] = (
+                    reward_profile["home_bonus"] * max(0.0, 1.0 - (dist_to_home / 0.20))
+                )
+
+        action_sq = float(np.sum(np.square(np.clip(action, -1.0, 1.0))))
+        reward_components["action_regularization"] = -0.005 * action_sq
+
+        near_back_wall = abs(float(self._robot_position[0] + half_length)) < 0.05
+        near_side_wall = abs(float(self._robot_position[1])) > (max_y - 0.05)
+        if (near_back_wall or near_side_wall) and np.linalg.norm(self._robot_velocity) < 0.05:
+            if previous_robot_puck_distance <= current_robot_puck_distance:
+                reward_components["corner_stall_penalty"] = -0.02
+
+        if opponent_contact:
+            reward_components["opponent_contact_penalty"] = -reward_profile[
+                "opponent_contact_penalty"
+            ]
+
+        if scored_right:
+            reward_components["goal"] = float(reward_profile["goal_for"])
+        elif scored_left:
+            reward_components["goal"] = float(reward_profile["goal_against"])
+
+        reward = float(sum(reward_components.values()))
+        return reward, reward_components
 
 
 
@@ -502,7 +591,7 @@ class AirHockeyGymEnv(gym.Env[np.ndarray, np.ndarray]):
         relative_velocity = self._puck_velocity - mallet_velocity
         normal_speed = float(np.dot(relative_velocity, normal))
         if normal_speed >= 0.0:
-            return True
+            return False
 
         inverse_mass_sum = 1.0 / self.PUCK_MASS_KG + 1.0 / self.MALLET_MASS_KG
         impulse_magnitude = -(1.0 + self.RESTITUTION) * normal_speed / inverse_mass_sum

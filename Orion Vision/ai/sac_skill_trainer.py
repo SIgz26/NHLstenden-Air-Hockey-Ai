@@ -17,13 +17,13 @@ from stable_baselines3.common.env_util import make_vec_env
 
 from ai.puck_x_alignment_env import PuckXAlignmentEnv
 from ai.sac_controller import get_torch_runtime
-from ai.sac_skill_envs import ApproachPuckEnv, DirectedHitEnv, GentleContactEnv
+from ai.sac_skill_envs import ApproachPuckEnv
 
 logger = logging.getLogger(__name__)
 
 
 class SACSkillTrainerWorker(QThread):
-    """Train alignment, approach, gentle contact, and aimed-hit skills in order."""
+    """Train puck alignment and safe approach skills in order."""
 
     progress_changed = pyqtSignal(int, int)
     metrics_updated = pyqtSignal(float, float, float)
@@ -36,10 +36,8 @@ class SACSkillTrainerWorker(QThread):
     STAGES = (
         ("Stage 1: Puck X alignment", PuckXAlignmentEnv, "puck_x_alignment_500mm_s"),
         ("Stage 2: Safe approach", ApproachPuckEnv, "staged_hockey_500mm_s"),
-        ("Stage 3: Gentle contact", GentleContactEnv, "staged_hockey_500mm_s"),
-        ("Stage 4: Directed hit", DirectedHitEnv, "staged_hockey_500mm_s"),
     )
-    STAGE_WEIGHTS = (0.20, 0.25, 0.25, 0.30)
+    STAGE_WEIGHTS = (0.20, 0.80)
 
     def __init__(
         self,
@@ -225,12 +223,7 @@ class SACSkillTrainerWorker(QThread):
                     0, int(self._model.num_timesteps) - stage_start
                 )
                 best_checkpoint = best_dir / "best_model.zip"
-                stage_suffix = (
-                    "alignment",
-                    "approach",
-                    "contact",
-                    "directed_hit",
-                )[stage_index]
+                stage_suffix = ("alignment", "approach")[stage_index]
                 stage_output = output_path.with_name(
                     f"{output_path.stem}_stage{stage_index + 1}_{stage_suffix}.zip"
                 )

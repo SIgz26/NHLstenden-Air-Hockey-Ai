@@ -57,18 +57,30 @@ def test_reward_mode_is_configurable_and_kept_on_environment():
 
 
 def test_contact_threshold_and_clear_bonus_reward_logic():
-    env = AirHockeyGymEnv(seed=12, max_episode_steps=5, opponent_type="none")
+    env = AirHockeyGymEnv(seed=12, max_episode_steps=20, opponent_type="none")
     env.reset(seed=13)
 
-    env._robot_position[:] = (-0.55, 0.0)
-    env._robot_velocity[:] = (0.0, 0.0)
-    env._puck_position[:] = (-0.80, 0.0)
-    env._puck_velocity[:] = (1.6, 0.0)
+    # Robot aligned behind a stationary puck away from the forward edge guard.
+    env._robot_position[:] = (-0.45, 0.0)
+    env._robot_velocity[:] = (1.5, 0.0)
+    env._puck_position[:] = (-0.35, 0.0)
+    env._puck_velocity[:] = (0.0, 0.0)
 
-    env.step(np.asarray([1.0, 0.0], dtype=np.float32))
-    _, reward, _, _, _ = env.step(np.asarray([1.0, 0.0], dtype=np.float32))
+    total_reward = 0.0
+    got_contact = False
+    got_clear = False
+    for _ in range(20):
+        step_action = np.asarray([0.0, 0.0] if got_contact else [0.0, 1.0], dtype=np.float32)
+        _, reward, _, _, info = env.step(step_action)
+        total_reward += reward
+        got_contact = got_contact or ("robot_contact" in info["reward_components"])
+        got_clear = got_clear or ("clear_bonus" in info["reward_components"])
+        if got_clear:
+            break
 
-    assert reward > 2.0
+    assert got_contact
+    assert got_clear
+    assert total_reward > 2.0
     assert env.opponent_type == "none"
     env.close()
 
@@ -123,8 +135,8 @@ def test_robot_is_penalized_for_pushing_into_back_boundary():
     pushing_env._robot_velocity[:] = (0.0, 0.0)
     pushing_env._puck_position[:] = (-0.4, 0.2)
     pushing_env._puck_velocity[:] = 0.0
-    pushing_env.step(np.asarray([-1.0, 0.0], dtype=np.float32))
-    _, push_reward, _, _, _ = pushing_env.step(np.asarray([-1.0, 0.0], dtype=np.float32))
+    pushing_env.step(np.asarray([0.0, -1.0], dtype=np.float32))
+    _, push_reward, _, _, _ = pushing_env.step(np.asarray([0.0, -1.0], dtype=np.float32))
 
     neutral_env = AirHockeyGymEnv(seed=12, max_episode_steps=5, opponent_type="none")
     neutral_env.reset(seed=13)
@@ -148,8 +160,8 @@ def test_robot_is_penalized_for_pushing_into_y_side_boundary():
     pushing_env._robot_velocity[:] = (0.0, 0.0)
     pushing_env._puck_position[:] = (-0.4, 0.2)
     pushing_env._puck_velocity[:] = 0.0
-    pushing_env.step(np.asarray([0.0, 1.0], dtype=np.float32))
-    _, push_reward, _, _, _ = pushing_env.step(np.asarray([0.0, 1.0], dtype=np.float32))
+    pushing_env.step(np.asarray([1.0, 0.0], dtype=np.float32))
+    _, push_reward, _, _, _ = pushing_env.step(np.asarray([1.0, 0.0], dtype=np.float32))
 
     neutral_env = AirHockeyGymEnv(seed=12, max_episode_steps=5, opponent_type="none")
     neutral_env.reset(seed=13)
@@ -166,25 +178,28 @@ def test_robot_is_penalized_for_pushing_into_y_side_boundary():
 
 
 def test_clear_bonus_requires_active_puck_crossing():
-    quiet_env = AirHockeyGymEnv(seed=21, opponent_type="none")
-    quiet_env.reset(seed=21)
-    quiet_env._robot_position[:] = (-0.55, 0.3)
-    quiet_env._puck_position[:] = (-0.000001, 0.0)
-    quiet_env._puck_velocity[:] = (0.001, 0.0)
-    _, quiet_reward, _, _, _ = quiet_env.step(np.zeros(2, dtype=np.float32))
+    passive_env = AirHockeyGymEnv(seed=21, opponent_type="none")
+    passive_env.reset(seed=21)
+    passive_env._robot_position[:] = (-0.55, 0.3)
+    passive_env._puck_position[:] = (-0.001, 0.0)
+    passive_env._puck_velocity[:] = (0.7, 0.0)
+    _, passive_reward, _, _, passive_info = passive_env.step(np.zeros(2, dtype=np.float32))
 
     active_env = AirHockeyGymEnv(seed=21, opponent_type="none")
     active_env.reset(seed=21)
     active_env._robot_position[:] = (-0.55, 0.3)
     active_env._puck_position[:] = (-0.001, 0.0)
     active_env._puck_velocity[:] = (0.7, 0.0)
-    _, active_reward, _, _, _ = active_env.step(np.zeros(2, dtype=np.float32))
+    active_env._robot_touched_puck_recently = True
+    _, active_reward, _, _, active_info = active_env.step(np.zeros(2, dtype=np.float32))
 
-    assert quiet_env.puck_position_m[0] >= 0.0
-    assert quiet_reward < 1.0
+    assert passive_env.puck_position_m[0] >= 0.0
+    assert "clear_bonus" not in passive_info["reward_components"]
+    assert passive_reward < 0.0
     assert active_env.puck_position_m[0] >= 0.0
-    assert active_reward > 1.0
-    quiet_env.close()
+    assert "clear_bonus" in active_info["reward_components"]
+    assert active_reward > 0.5
+    passive_env.close()
     active_env.close()
 
 
