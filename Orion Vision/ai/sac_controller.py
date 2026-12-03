@@ -168,7 +168,9 @@ class LiveSACController:
         if action_profile not in (
             "default",
             "puck_x_alignment",
+            "puck_x_alignment_500mm_s",
             "staged_hockey_200mm_s",
+            "staged_hockey_500mm_s",
         ):
             raise ValueError(f"Unsupported model action profile: {action_profile}")
         if action_profile != "default" and (
@@ -193,9 +195,17 @@ class LiveSACController:
             self.observation_adapter_status += (
                 "; puck-X profile active (PLC X capped at 200 mm/s, PLC Y locked to 0)"
             )
+        elif self.action_profile == "puck_x_alignment_500mm_s":
+            self.observation_adapter_status += (
+                "; puck-X profile active (PLC X capped at 500 mm/s, PLC Y locked to 0)"
+            )
         elif self.action_profile == "staged_hockey_200mm_s":
             self.observation_adapter_status += (
                 "; staged-SAC profile active (PLC X/Y capped at 200 mm/s per axis)"
+            )
+        elif self.action_profile == "staged_hockey_500mm_s":
+            self.observation_adapter_status += (
+                "; staged-SAC profile active (PLC X/Y capped at 500 mm/s per axis)"
             )
 
     def _model_observation(self, observation: Any) -> Any:

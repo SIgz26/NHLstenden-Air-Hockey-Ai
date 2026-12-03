@@ -34,10 +34,10 @@ class SACSkillTrainerWorker(QThread):
     training_error = pyqtSignal(str)
 
     STAGES = (
-        ("Stage 1: Puck X alignment", PuckXAlignmentEnv, "puck_x_alignment"),
-        ("Stage 2: Safe approach", ApproachPuckEnv, "staged_hockey_200mm_s"),
-        ("Stage 3: Gentle contact", GentleContactEnv, "staged_hockey_200mm_s"),
-        ("Stage 4: Directed hit", DirectedHitEnv, "staged_hockey_200mm_s"),
+        ("Stage 1: Puck X alignment", PuckXAlignmentEnv, "puck_x_alignment_500mm_s"),
+        ("Stage 2: Safe approach", ApproachPuckEnv, "staged_hockey_500mm_s"),
+        ("Stage 3: Gentle contact", GentleContactEnv, "staged_hockey_500mm_s"),
+        ("Stage 4: Directed hit", DirectedHitEnv, "staged_hockey_500mm_s"),
     )
     STAGE_WEIGHTS = (0.20, 0.25, 0.25, 0.30)
 

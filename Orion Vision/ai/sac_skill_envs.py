@@ -10,7 +10,7 @@ from core.coordinate_contract import (
     ROBOT_LENGTH_BOUNDS_M,
     ROBOT_WIDTH_BOUNDS_M,
     apply_nuc_edge_guard,
-    staged_sac_action_to_velocity_mps,
+    staged_sac_500_action_to_velocity_mps,
 )
 
 
@@ -206,7 +206,7 @@ def _validated_action(action: np.ndarray) -> np.ndarray:
 
 
 def _advance_robot(env: AirHockeyGymEnv, action: np.ndarray) -> None:
-    target_velocity = staged_sac_action_to_velocity_mps(action)
+    target_velocity = staged_sac_500_action_to_velocity_mps(action)
     target_velocity = apply_nuc_edge_guard(
         env._robot_position,
         env._robot_velocity,

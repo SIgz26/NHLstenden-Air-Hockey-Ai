@@ -11,7 +11,7 @@ from core.coordinate_contract import (
     apply_nuc_edge_guard,
     MALLET_MAX_ACCELERATION_MPS2,
     CONTROL_DT_S,
-    puck_x_alignment_action_to_velocity_mps,
+    puck_x_alignment_500_action_to_velocity_mps,
 )
 
 
@@ -68,7 +68,7 @@ class PuckXAlignmentEnv(AirHockeyGymEnv):
         if action.shape != (2,) or not np.isfinite(action).all():
             raise ValueError("Puck-alignment action must contain two finite values")
         action = np.clip(action, -1.0, 1.0)
-        target_velocity = puck_x_alignment_action_to_velocity_mps(action)
+        target_velocity = puck_x_alignment_500_action_to_velocity_mps(action)
         target_velocity = apply_nuc_edge_guard(
             self._robot_position,
             self._robot_velocity,

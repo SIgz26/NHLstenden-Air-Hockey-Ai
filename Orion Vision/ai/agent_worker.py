@@ -9,7 +9,9 @@ from collections.abc import Callable
 from ai.sac_controller import LiveSACController, check_sac_runtime
 from core.coordinate_contract import (
     action_to_plc_velocity_mm_s,
+    puck_x_alignment_500_action_to_plc_velocity_mm_s,
     puck_x_alignment_action_to_plc_velocity_mm_s,
+    staged_sac_500_action_to_plc_velocity_mm_s,
     staged_sac_action_to_plc_velocity_mm_s,
     xy_action_to_plc_velocity_mm_s,
 )
@@ -72,11 +74,25 @@ class SACAgentWorker(QThread):
         return puck_x_alignment_action_to_plc_velocity_mm_s((action_x, action_y))
 
     @classmethod
+    def _to_plc_puck_x_alignment_500_velocity(
+        cls, action_x: float, action_y: float
+    ) -> tuple[float, float]:
+        """Use the alignment model's 500 mm/s X-only actuator profile."""
+        return puck_x_alignment_500_action_to_plc_velocity_mm_s((action_x, action_y))
+
+    @classmethod
     def _to_plc_staged_sac_velocity(
         cls, action_x: float, action_y: float
     ) -> tuple[float, float]:
         """Use the staged curriculum's 200 mm/s per-axis action profile."""
         return staged_sac_action_to_plc_velocity_mm_s((action_x, action_y))
+
+    @classmethod
+    def _to_plc_staged_sac_500_velocity(
+        cls, action_x: float, action_y: float
+    ) -> tuple[float, float]:
+        """Use the staged curriculum's 500 mm/s per-axis actuator profile."""
+        return staged_sac_500_action_to_plc_velocity_mm_s((action_x, action_y))
 
     def stop(self) -> None:
         """Request the inference loop to stop after its current iteration."""
@@ -112,8 +128,12 @@ class SACAgentWorker(QThread):
                         )
                         if action_profile == "puck_x_alignment":
                             convert_action = self._to_plc_puck_x_alignment_velocity
+                        elif action_profile == "puck_x_alignment_500mm_s":
+                            convert_action = self._to_plc_puck_x_alignment_500_velocity
                         elif action_profile == "staged_hockey_200mm_s":
                             convert_action = self._to_plc_staged_sac_velocity
+                        elif action_profile == "staged_hockey_500mm_s":
+                            convert_action = self._to_plc_staged_sac_500_velocity
                         else:
                             convert_action = self._to_plc_xy_velocity
                     else:

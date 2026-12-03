@@ -429,13 +429,13 @@ class OrionTrainerDashboard(QWidget):
         elif is_puck_x:
             self.mode_hint_label.setText(
                 "Trains a 12D SAC policy to align the robot's physical X (table width) "
-                "with the puck's X while holding physical Y (table length) near a fixed point."
+                "with the puck's X at up to 500 mm/s while holding physical Y (table length) near a fixed point."
             )
         elif is_staged:
             self.mode_hint_label.setText(
                 "Trains four SAC phases in order: align, approach, gentle contact, "
                 "directed hit. Saves a separately loadable best checkpoint after each "
-                "phase. Uses CUDA when available; staged models are capped at 200 mm/s per axis."
+                "phase. Uses CUDA when available; new staged models are capped at 500 mm/s per axis."
             )
         elif is_ppo:
             self.mode_hint_label.setText("Three-stage PPO hockey curriculum.")

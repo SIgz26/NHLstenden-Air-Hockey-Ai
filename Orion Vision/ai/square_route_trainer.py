@@ -222,7 +222,7 @@ class SACPuckXAlignmentTrainerWorker(SACSquareRouteTrainerWorker):
     ENV_CLASS = PuckXAlignmentEnv
     TASK_NAME = "puck_x_alignment"
     TASK_LABEL = "puck-X alignment"
-    ACTION_PROFILE = "puck_x_alignment"
+    ACTION_PROFILE = "puck_x_alignment_500mm_s"
     RUN_SUBDIRECTORY = "puck_x_alignment_runs"
 
     def __init__(
