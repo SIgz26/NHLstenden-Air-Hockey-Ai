@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 
 _torch: Any | None = None
 _SAC_CLASS: Any | None = None
+_PPO_CLASS: Any | None = None
 _TORCH_IMPORT_ERROR: Exception | None = None
 _SB3_IMPORT_ERROR: Exception | None = None
 _SAC_RUNTIME_CHECKED = False
@@ -35,6 +36,7 @@ def preload_sac_runtime(
     sac_class: Any | None = None,
     sac_import_error: Exception | None = None,
     sac_import_attempted: bool = False,
+    ppo_class: Any | None = None,
 ) -> bool:
     """Initialize Torch/SB3 once, preferably before Qt loads its DLLs.
 
@@ -43,7 +45,7 @@ def preload_sac_runtime(
     Failures are cached and returned as ``False`` rather than retried later in
     a potentially conflicting Windows DLL state.
     """
-    global _torch, _SAC_CLASS, _TORCH_IMPORT_ERROR, _SB3_IMPORT_ERROR
+    global _torch, _SAC_CLASS, _PPO_CLASS, _TORCH_IMPORT_ERROR, _SB3_IMPORT_ERROR
     global _SAC_RUNTIME_CHECKED
 
     if _SAC_RUNTIME_CHECKED:
@@ -71,17 +73,19 @@ def preload_sac_runtime(
 
     if sac_import_attempted:
         _SAC_CLASS = sac_class
+        _PPO_CLASS = ppo_class
         _SB3_IMPORT_ERROR = sac_import_error
         return _SAC_CLASS is not None
 
     try:
-        from stable_baselines3 import SAC as loaded_sac
+        from stable_baselines3 import PPO as loaded_ppo, SAC as loaded_sac
     except Exception as exc:
         _SAC_CLASS = None
         _SB3_IMPORT_ERROR = exc
         return False
 
     _SAC_CLASS = loaded_sac
+    _PPO_CLASS = loaded_ppo
     _SB3_IMPORT_ERROR = None
     return True
 
@@ -108,13 +112,17 @@ def get_torch_runtime() -> Any:
 class LiveSACController:
     """Load a trained SAC policy and map the live observation to two actions."""
 
-    def __init__(self, sim_bridge: SimBridge, model: Any | None = None) -> None:
+    def __init__(self, sim_bridge: SimBridge, model: Any | None = None, algorithm: str = "sac") -> None:
+        algorithm = algorithm.lower()
+        if algorithm not in ("sac", "ppo"):
+            raise ValueError("algorithm must be 'sac' or 'ppo'")
         self.sim_bridge = sim_bridge
         self.model = model
+        self.algorithm = algorithm
         self.observation_adapter_status = ""
 
     def load_model(self, model_path: str | Path) -> None:
-        """Load a Stable-Baselines3 SAC model from its ``.zip`` archive."""
+        """Load a Stable-Baselines3 SAC or PPO model from its ``.zip`` archive."""
         path = Path(model_path)
         if path.suffix.lower() != ".zip":
             raise ValueError("SAC model path must point to a .zip file")
@@ -122,8 +130,11 @@ class LiveSACController:
             raise FileNotFoundError(f"SAC model not found: {path}")
 
         check_sac_runtime()
+        model_class = _SAC_CLASS if self.algorithm == "sac" else _PPO_CLASS
+        if model_class is None:
+            raise RuntimeError(f"Stable-Baselines3 {self.algorithm.upper()} inference is unavailable")
         try:
-            model = _SAC_CLASS.load(
+            model = model_class.load(
                 str(path),
                 device="cpu",
                 custom_objects={
@@ -132,29 +143,29 @@ class LiveSACController:
                 },
             )
         except Exception as exc:
-            raise RuntimeError(f"Failed to initialize/load the SAC archive: {exc}") from exc
+            raise RuntimeError(f"Failed to initialize/load the {self.algorithm.upper()} archive: {exc}") from exc
 
         observation_shape = model.observation_space.shape
         if observation_shape not in ((8,), (12,)):
             raise ValueError(
-                "Unsupported SAC observation shape "
+                f"Unsupported {self.algorithm.upper()} observation shape "
                 f"{observation_shape}; Live View supports only (8,) and (12,)"
             )
         if model.action_space.shape != (2,):
             raise ValueError(
-                f"SAC model expects action shape {model.action_space.shape}; Live View requires (2,)"
+                f"{self.algorithm.upper()} model expects action shape {model.action_space.shape}; Live View requires (2,)"
             )
         self.model = model
         if observation_shape == (12,):
             self.observation_adapter_status = (
-                "12D SAC model; shared physical-state 8->12 adapter active "
+                f"12D {self.algorithm.upper()} model; shared physical-state 8->12 adapter active "
                 "(training axes, SI scales, PLC velocity estimate)"
             )
         else:
             self.observation_adapter_status = (
-                "8D SAC model; native observations"
+                f"8D {self.algorithm.upper()} model; native observations"
                 if not self.sim_bridge.physical_table_calibrated
-                else "8D SAC model; legacy calibrated-axis mapping"
+                else f"8D {self.algorithm.upper()} model; legacy calibrated-axis mapping"
             )
 
     def _model_observation(self, observation: Any) -> Any:

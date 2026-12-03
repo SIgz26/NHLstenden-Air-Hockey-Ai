@@ -329,6 +329,7 @@ class OrionLiveDashboard(QWidget):
             [
                 "None (Idle)",
                 "SAC Agent",
+                "PPO Agent",
                 "Complex Opponent",
                 "Basic Hit",
                 "Attacker",
@@ -634,12 +635,13 @@ class OrionLiveDashboard(QWidget):
         self.btn_pause.setText("FREEZE FRAME")
 
     def _load_sac_model(self) -> None:
-        """Select and load a Stable-Baselines3 SAC archive."""
+        """Select and load a Stable-Baselines3 SAC or PPO archive."""
+        algorithm = "ppo" if self.combo_controller.currentText() == "PPO Agent" else "sac"
         options = QFileDialog.Options()
         options |= QFileDialog.DontUseNativeDialog
         model_path, _ = QFileDialog.getOpenFileName(
             self,
-            "Load SAC model",
+            f"Load {algorithm.upper()} model",
             "",
             "Stable-Baselines3 model (*.zip)",
             options=options,
@@ -648,7 +650,8 @@ class OrionLiveDashboard(QWidget):
             return
         try:
             controller = LiveSACController(
-                self.live_worker.sim_bridge if self.live_worker else SimBridge()
+                self.live_worker.sim_bridge if self.live_worker else SimBridge(),
+                algorithm=algorithm,
             )
             controller.load_model(model_path)
             self.sac_controller = controller
@@ -658,7 +661,7 @@ class OrionLiveDashboard(QWidget):
                 f"{controller.observation_adapter_status}; start live camera to run agent"
             )
             self.btn_toggle_sac_agent.setEnabled(True)
-            if self.combo_controller.currentText() == "SAC Agent":
+            if self.combo_controller.currentText() in ("SAC Agent", "PPO Agent"):
                 self._start_sac_agent()
         except Exception as exc:
             self.sac_controller = None
@@ -669,8 +672,8 @@ class OrionLiveDashboard(QWidget):
 
     def _toggle_sac_agent(self) -> None:
         """Select SAC, or toggle it when it is already the active controller."""
-        if self.combo_controller.currentText() != "SAC Agent":
-            self.combo_controller.setCurrentText("SAC Agent")
+        if self.combo_controller.currentText() not in ("SAC Agent", "PPO Agent"):
+            self.combo_controller.setCurrentText("PPO Agent" if self.sac_controller and self.sac_controller.algorithm == "ppo" else "SAC Agent")
             return
         if self.sac_worker is not None and self.sac_worker.isRunning():
             self.combo_controller.setCurrentText("None (Idle)")
@@ -690,6 +693,9 @@ class OrionLiveDashboard(QWidget):
             )
             return
         if self.sac_controller is None or self.sac_controller.model is None:
+            if self.combo_controller.currentText() == "PPO Agent":
+                self.lbl_sac_status.setText("Load a PPO model before starting the agent.")
+                return
             if not self._offer_dummy_sac_model():
                 self.lbl_sac_status.setText("Load a trained model before starting the agent.")
                 return
@@ -706,8 +712,9 @@ class OrionLiveDashboard(QWidget):
         self.sac_worker.error_occurred.connect(self._on_sac_error)
         self.sac_worker.finished.connect(self._on_sac_finished)
         self.sac_worker.start()
-        self.btn_toggle_sac_agent.setText("STOP SAC AGENT")
-        self.lbl_sac_status.setText("SAC agent running at 100 Hz")
+        agent_name = self.sac_controller.algorithm.upper()
+        self.btn_toggle_sac_agent.setText(f"STOP {agent_name} AGENT")
+        self.lbl_sac_status.setText(f"{agent_name} agent running at 100 Hz")
 
     def _on_controller_selected(self, controller_name: str) -> None:
         self._stop_active_controller()
@@ -745,10 +752,15 @@ class OrionLiveDashboard(QWidget):
 
         generation = self._controller_generation
         action_sink = self._make_action_sink(generation)
-        if controller_name == "SAC Agent":
-            if self.sac_controller is None or self.sac_controller.model is None:
+        if controller_name in ("SAC Agent", "PPO Agent"):
+            expected_algorithm = "ppo" if controller_name == "PPO Agent" else "sac"
+            if (
+                self.sac_controller is None
+                or self.sac_controller.model is None
+                or self.sac_controller.algorithm != expected_algorithm
+            ):
                 self.lbl_sac_status.setText(
-                    "Load a SAC model before selecting the SAC Agent."
+                    f"Load a {expected_algorithm.upper()} model before selecting this agent."
                 )
                 return
             self._start_sac_agent()

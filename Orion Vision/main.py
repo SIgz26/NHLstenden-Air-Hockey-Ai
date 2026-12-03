@@ -17,11 +17,12 @@ except Exception as exc:
     print(f"PyTorch unavailable; SAC inference disabled: {exc}", file=sys.stderr)
 
 SAC_CLASS = None
+PPO_CLASS = None
 if torch is None:
     SB3_IMPORT_ERROR = TORCH_IMPORT_ERROR
 else:
     try:
-        from stable_baselines3 import SAC as SAC_CLASS
+        from stable_baselines3 import PPO as PPO_CLASS, SAC as SAC_CLASS
     except Exception as exc:
         SB3_IMPORT_ERROR = exc
         print(f"Stable-Baselines3 unavailable; SAC inference disabled: {exc}", file=sys.stderr)
@@ -39,6 +40,7 @@ if not preload_sac_runtime(
     sac_class=SAC_CLASS,
     sac_import_error=SB3_IMPORT_ERROR,
     sac_import_attempted=True,
+    ppo_class=PPO_CLASS,
 ):
     try:
         check_sac_runtime()
