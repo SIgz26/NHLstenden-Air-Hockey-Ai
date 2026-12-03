@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from importlib import import_module
+import json
 from pathlib import Path
 import time
 from typing import TYPE_CHECKING, Any
@@ -120,6 +121,7 @@ class LiveSACController:
         self.model = model
         self.algorithm = algorithm
         self.observation_adapter_status = ""
+        self.action_profile = "default"
 
     def load_model(self, model_path: str | Path) -> None:
         """Load a Stable-Baselines3 SAC or PPO model from its ``.zip`` archive."""
@@ -155,7 +157,23 @@ class LiveSACController:
             raise ValueError(
                 f"{self.algorithm.upper()} model expects action shape {model.action_space.shape}; Live View requires (2,)"
             )
+        profile_path = path.with_suffix(".control.json")
+        action_profile = "default"
+        if profile_path.is_file():
+            try:
+                profile_data = json.loads(profile_path.read_text(encoding="utf-8"))
+                action_profile = str(profile_data.get("action_profile", "default"))
+            except (OSError, ValueError, AttributeError) as exc:
+                raise ValueError(f"Invalid model control profile {profile_path}: {exc}") from exc
+        if action_profile not in ("default", "puck_x_alignment"):
+            raise ValueError(f"Unsupported model action profile: {action_profile}")
+        if action_profile == "puck_x_alignment" and (
+            self.algorithm != "sac" or observation_shape != (12,)
+        ):
+            raise ValueError("The puck-X alignment action profile requires a 12D SAC model")
+
         self.model = model
+        self.action_profile = action_profile
         if observation_shape == (12,):
             self.observation_adapter_status = (
                 f"12D {self.algorithm.upper()} model; physical X/Y observation adapter active "
@@ -166,6 +184,10 @@ class LiveSACController:
                 f"8D {self.algorithm.upper()} model; native observations"
                 if not self.sim_bridge.physical_table_calibrated
                 else f"8D {self.algorithm.upper()} model; legacy calibrated-axis mapping"
+            )
+        if self.action_profile == "puck_x_alignment":
+            self.observation_adapter_status += (
+                "; puck-X profile active (PLC X capped at 200 mm/s, PLC Y locked to 0)"
             )
 
     def _model_observation(self, observation: Any) -> Any:

@@ -32,6 +32,9 @@ MOTOR_MAX_SPEED_MPS = 2.4
 CONTROL_DT_S = 0.01
 MAX_RELATIVE_SPEED_MPS = PUCK_MAX_SPEED_MPS + MOTOR_MAX_SPEED_MPS
 
+# Dedicated low-speed profile for the puck-X alignment transfer experiment.
+PUCK_X_ALIGNMENT_MAX_X_SPEED_MPS = 0.2
+
 # Physical PLC travel and its safe play limits, in millimeters.
 PLC_X_PHYSICAL_BOUNDS_MM = (-462.5, 462.5)
 PLC_Y_PHYSICAL_BOUNDS_MM = (-20.0, 810.0)
@@ -234,6 +237,25 @@ def xy_action_to_plc_velocity_mm_s(action: Sequence[float]) -> tuple[float, floa
         (action_xy[1], action_xy[0])
     )
     return float(width_length_speed[1] * 1000.0), float(width_length_speed[0] * 1000.0)
+
+
+def puck_x_alignment_action_to_velocity_mps(action: Sequence[float]) -> np.ndarray:
+    """Map alignment action to internal [length,width], capped at 0.2 m/s X.
+
+    Physical Y/length is locked to zero for this task; physical X/width is
+    bounded by the PLC's configured 200 mm/s test limit.
+    """
+    action_xy = np.clip(_vector2(action, "action"), -1.0, 1.0)
+    width_speed = float(action_xy[0]) * PUCK_X_ALIGNMENT_MAX_X_SPEED_MPS
+    return np.asarray((0.0, width_speed), dtype=np.float64)
+
+
+def puck_x_alignment_action_to_plc_velocity_mm_s(
+    action: Sequence[float],
+) -> tuple[float, float]:
+    """Map alignment action to PLC X/Y mm/s, with Y locked and X capped."""
+    length_width_speed = puck_x_alignment_action_to_velocity_mps(action)
+    return float(length_width_speed[1] * 1000.0), float(length_width_speed[0] * 1000.0)
 
 
 def velocity_mps_to_action(velocity_mps: Sequence[float]) -> np.ndarray:

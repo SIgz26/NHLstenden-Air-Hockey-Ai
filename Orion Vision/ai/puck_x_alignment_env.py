@@ -9,7 +9,9 @@ from core.coordinate_contract import (
     ROBOT_LENGTH_BOUNDS_M,
     ROBOT_WIDTH_BOUNDS_M,
     apply_nuc_edge_guard,
-    xy_action_to_velocity_mps,
+    MALLET_MAX_ACCELERATION_MPS2,
+    CONTROL_DT_S,
+    puck_x_alignment_action_to_velocity_mps,
 )
 
 
@@ -22,6 +24,7 @@ class PuckXAlignmentEnv(AirHockeyGymEnv):
     """
 
     ROBOT_Y_ANCHOR_M = -0.55
+    ALIGNMENT_DEADBAND_M = 0.01
 
     def __init__(self, max_episode_steps: int = 1000, seed: int | None = None):
         super().__init__(
@@ -65,12 +68,13 @@ class PuckXAlignmentEnv(AirHockeyGymEnv):
         if action.shape != (2,) or not np.isfinite(action).all():
             raise ValueError("Puck-alignment action must contain two finite values")
         action = np.clip(action, -1.0, 1.0)
-        target_velocity = xy_action_to_velocity_mps(action)
+        target_velocity = puck_x_alignment_action_to_velocity_mps(action)
         target_velocity = apply_nuc_edge_guard(
             self._robot_position,
             self._robot_velocity,
             target_velocity,
         )
+        previous_velocity = self._robot_velocity.copy()
         self._advance_mallet(
             self._robot_position,
             self._robot_velocity,
@@ -80,20 +84,30 @@ class PuckXAlignmentEnv(AirHockeyGymEnv):
         )
 
         alignment_error = self._alignment_error()
-        error_progress = self._previous_alignment_error - alignment_error
+        effective_error = max(0.0, alignment_error - self.ALIGNMENT_DEADBAND_M)
+        previous_effective_error = max(
+            0.0, self._previous_alignment_error - self.ALIGNMENT_DEADBAND_M
+        )
+        error_progress = previous_effective_error - effective_error
         self._previous_alignment_error = alignment_error
         length_error = abs(float(self._robot_position[0]) - self.ROBOT_Y_ANCHOR_M)
         lateral_speed = float(self._robot_velocity[1])
         longitudinal_speed = float(self._robot_velocity[0])
+        normalized_acceleration = float(
+            np.linalg.norm(self._robot_velocity - previous_velocity)
+            / max(MALLET_MAX_ACCELERATION_MPS2 * CONTROL_DT_S, 1e-9)
+        )
+        settle_weight = 0.8 if alignment_error <= 0.03 else 0.2
 
         reward_components = {
-            "x_alignment": -2.0 * alignment_error,
-            "alignment_progress": 3.0 * error_progress,
-            "hold_y_position": -3.0 * length_error,
-            "hold_y_velocity": -0.1 * abs(longitudinal_speed),
-            "settle_on_target": -0.12 * abs(lateral_speed),
+            "x_alignment": -4.0 * effective_error,
+            "alignment_progress": 1.5 * error_progress,
+            "hold_y_position": -6.0 * length_error,
+            "hold_y_velocity": -0.2 * abs(longitudinal_speed),
+            "settle_on_target": -settle_weight * abs(lateral_speed),
             "avoid_y_action": -0.3 * float(action[1] ** 2),
-            "action_effort": -0.005 * float(action[0] ** 2),
+            "action_effort": -0.08 * float(action[0] ** 2),
+            "acceleration_smoothness": -0.015 * normalized_acceleration**2,
         }
         reward = float(sum(reward_components.values()))
 
@@ -107,6 +121,8 @@ class PuckXAlignmentEnv(AirHockeyGymEnv):
             "robot_x_m": float(self._robot_position[1]),
             "robot_y_m": float(self._robot_position[0]),
             "x_alignment_error_m": alignment_error,
+            "effective_alignment_error_m": effective_error,
+            "robot_x_speed_mps": lateral_speed,
             "reward_components": reward_components,
         }
         return self._observation.copy(), reward, False, truncated, info

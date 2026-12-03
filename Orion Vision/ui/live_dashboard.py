@@ -1473,9 +1473,14 @@ class OrionLiveDashboard(QWidget):
             else self.sac_controller.model.observation_space.shape
         )
         if model_shape == (12,):
-            vx_mm_s, vy_mm_s = SACAgentWorker._to_plc_xy_velocity(
-                action_x, action_y
-            )
+            if getattr(self.sac_controller, "action_profile", "default") == "puck_x_alignment":
+                vx_mm_s, vy_mm_s = SACAgentWorker._to_plc_puck_x_alignment_velocity(
+                    action_x, action_y
+                )
+            else:
+                vx_mm_s, vy_mm_s = SACAgentWorker._to_plc_xy_velocity(
+                    action_x, action_y
+                )
         else:
             # Keep the existing action display for legacy 8D policies.
             vx_mm_s, vy_mm_s = SACAgentWorker._to_plc_velocity(

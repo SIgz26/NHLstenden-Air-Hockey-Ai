@@ -9,6 +9,7 @@ from collections.abc import Callable
 from ai.sac_controller import LiveSACController, check_sac_runtime
 from core.coordinate_contract import (
     action_to_plc_velocity_mm_s,
+    puck_x_alignment_action_to_plc_velocity_mm_s,
     xy_action_to_plc_velocity_mm_s,
 )
 from PyQt5.QtCore import QThread, pyqtSignal
@@ -62,6 +63,13 @@ class SACAgentWorker(QThread):
         """Convert a physical [X,Y] policy action to PLC X/Y mm/s."""
         return xy_action_to_plc_velocity_mm_s((action_x, action_y))
 
+    @classmethod
+    def _to_plc_puck_x_alignment_velocity(
+        cls, action_x: float, action_y: float
+    ) -> tuple[float, float]:
+        """Use the alignment model's low-speed X-only actuator profile."""
+        return puck_x_alignment_action_to_plc_velocity_mm_s((action_x, action_y))
+
     def stop(self) -> None:
         """Request the inference loop to stop after its current iteration."""
         self._stop_requested.set()
@@ -90,11 +98,15 @@ class SACAgentWorker(QThread):
                 action_sink = self._action_sink
                 if action_sink is not None:
                     model_shape = self.controller.model.observation_space.shape
-                    convert_action = (
-                        self._to_plc_xy_velocity
-                        if model_shape == (12,)
-                        else self._to_plc_velocity
-                    )
+                    if model_shape == (12,):
+                        convert_action = (
+                            self._to_plc_puck_x_alignment_velocity
+                            if getattr(self.controller, "action_profile", "default")
+                            == "puck_x_alignment"
+                            else self._to_plc_xy_velocity
+                        )
+                    else:
+                        convert_action = self._to_plc_velocity
                     action_sink(
                         *convert_action(action_length, action_width)
                     )

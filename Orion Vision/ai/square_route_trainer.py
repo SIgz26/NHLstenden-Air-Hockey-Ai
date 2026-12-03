@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import json
 import shutil
 import threading
 import time
@@ -27,6 +28,7 @@ class SACSquareRouteTrainerWorker(QThread):
     ENV_CLASS = SquareRouteEnv
     TASK_NAME = "square_route_clockwise"
     TASK_LABEL = "square-route"
+    ACTION_PROFILE = "default"
     RUN_SUBDIRECTORY = "square_route_runs"
 
     progress_changed = pyqtSignal(int, int)
@@ -184,6 +186,17 @@ class SACSquareRouteTrainerWorker(QThread):
                 shutil.copy2(best_checkpoint, output_path)
             else:
                 self._model.save(str(output_path.with_suffix("")))
+            output_path.with_suffix(".control.json").write_text(
+                json.dumps(
+                    {
+                        "action_profile": self.ACTION_PROFILE,
+                        "profile_version": 1,
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
             self.model_saved.emit(str(output_path))
             self.status_changed.emit(
                 f"{self.TASK_LABEL} training stopped and model saved"
@@ -209,6 +222,7 @@ class SACPuckXAlignmentTrainerWorker(SACSquareRouteTrainerWorker):
     ENV_CLASS = PuckXAlignmentEnv
     TASK_NAME = "puck_x_alignment"
     TASK_LABEL = "puck-X alignment"
+    ACTION_PROFILE = "puck_x_alignment"
     RUN_SUBDIRECTORY = "puck_x_alignment_runs"
 
     def __init__(
