@@ -87,19 +87,20 @@ class AirHockeyMetricsCallback(BaseCallback):
             if observation is not None and len(observation) >= 8:
                 half_length = AirHockeyGymEnv.FIELD_LENGTH_M / 2.0
                 half_width = AirHockeyGymEnv.FIELD_WIDTH_M / 2.0
-                robot_x = float(observation[6]) * half_length
-                robot_y = float(observation[7]) * half_width
+                # The policy observation is physical [X=width, Y=length].
+                robot_x = float(observation[6]) * half_width
+                robot_y = float(observation[7]) * half_length
                 wall_limit = (
                     half_width
                     - AirHockeyGymEnv.MALLET_RADIUS_M
                     - 0.05
                 )
-                if abs(robot_y) > wall_limit:
+                if abs(robot_x) > wall_limit:
                     self.wall_violation_steps += 1
 
                 in_defensive_zone = (
-                    -half_length < robot_x < -half_length * 0.5
-                    and abs(robot_y) <= AirHockeyGymEnv.GOAL_WIDTH_M / 2.0
+                    -half_length < robot_y < -half_length * 0.5
+                    and abs(robot_x) <= AirHockeyGymEnv.GOAL_WIDTH_M / 2.0
                 )
                 if in_defensive_zone:
                     self.defensive_steps += 1
