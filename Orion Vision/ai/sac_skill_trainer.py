@@ -45,6 +45,8 @@ class SACSkillTrainerWorker(QThread):
         learning_rate: float = 3e-4,
         buffer_size: int = 200_000,
         output_path: str | Path = "models/staged_sac_skills.zip",
+        baseline_path: str | Path | None = None,
+        baseline_stage: int = 2,
         n_envs: int = 4,
         parent=None,
     ) -> None:
@@ -57,11 +59,17 @@ class SACSkillTrainerWorker(QThread):
             raise ValueError("buffer_size must be at least 1")
         if n_envs < 1:
             raise ValueError("n_envs must be at least 1")
+        if baseline_stage not in (1, 2):
+            raise ValueError("baseline_stage must be 1 or 2")
+        if baseline_path is not None and not str(baseline_path).strip():
+            baseline_path = None
         self.total_timesteps = int(total_timesteps)
         self.learning_rate = float(learning_rate)
         self.buffer_size = int(buffer_size)
         self.n_envs = int(n_envs)
         self.output_path = Path(output_path).expanduser()
+        self.baseline_path = Path(baseline_path).expanduser() if baseline_path else None
+        self.baseline_stage = int(baseline_stage)
         self._stop_event = threading.Event()
         self._pause_event = threading.Event()
         self._model: Any | None = None
@@ -95,10 +103,16 @@ class SACSkillTrainerWorker(QThread):
             run_id = str(time.time_ns())
             run_dir = project_root / "models" / "sac_skill_runs" / run_id
             run_dir.mkdir(parents=True, exist_ok=True)
-            stage_steps = [
-                int(self.total_timesteps * weight) for weight in self.STAGE_WEIGHTS
-            ]
-            stage_steps[-1] += self.total_timesteps - sum(stage_steps)
+            first_stage_index = self.baseline_stage - 1 if self.baseline_path else 0
+            active_stage_indices = list(range(first_stage_index, len(self.STAGES)))
+            active_weights = [self.STAGE_WEIGHTS[index] for index in active_stage_indices]
+            weight_total = sum(active_weights)
+            stage_steps = {
+                index: int(self.total_timesteps * weight / weight_total)
+                for index, weight in zip(active_stage_indices, active_weights)
+            }
+            last_active_stage = active_stage_indices[-1]
+            stage_steps[last_active_stage] += self.total_timesteps - sum(stage_steps.values())
 
             if torch.cuda.is_available():
                 device = "cuda"
@@ -109,13 +123,13 @@ class SACSkillTrainerWorker(QThread):
             self.status_changed.emit(f"Training running on {device_label} (staged SAC)")
             logger.info("Staged SAC training device: %s", device_label)
 
-            previous_best: Path | None = None
+            previous_best: Path | None = self.baseline_path
             completed_steps = 0
             started_at = time.perf_counter()
 
-            for stage_index, ((stage_label, env_class, action_profile), stage_total) in enumerate(
-                zip(self.STAGES, stage_steps)
-            ):
+            for stage_index in active_stage_indices:
+                stage_label, env_class, action_profile = self.STAGES[stage_index]
+                stage_total = stage_steps[stage_index]
                 if self._stop_event.is_set():
                     break
                 self.stage_changed.emit(stage_label)
@@ -145,11 +159,22 @@ class SACSkillTrainerWorker(QThread):
                         tensorboard_log=str(project_root / "sac_air_hockey_tensorboard"),
                     )
                 else:
-                    # EvalCallback saves policy weights; loading that best policy
-                    # starts the next phase with a fresh replay buffer.
-                    self._model = SAC.load(
-                        str(previous_best), env=self._env, device=device
-                    )
+                    # Checkpoints seed a phase with policy weights and a fresh
+                    # replay buffer. Validate the spaces before attaching the env.
+                    self._model = SAC.load(str(previous_best), device=device)
+                    if self._model.observation_space.shape != self._env.observation_space.shape:
+                        raise ValueError(
+                            "Baseline model observation shape does not match staged SAC "
+                            f"training: model {self._model.observation_space.shape}, "
+                            f"environment {self._env.observation_space.shape}"
+                        )
+                    if self._model.action_space.shape != self._env.action_space.shape:
+                        raise ValueError(
+                            "Baseline model action shape does not match staged SAC "
+                            f"training: model {self._model.action_space.shape}, "
+                            f"environment {self._env.action_space.shape}"
+                        )
+                    self._model.set_env(self._env)
                     self._model.tensorboard_log = str(
                         project_root / "sac_air_hockey_tensorboard"
                     )

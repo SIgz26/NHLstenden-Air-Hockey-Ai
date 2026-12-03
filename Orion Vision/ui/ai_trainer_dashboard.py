@@ -55,6 +55,7 @@ class OrionTrainerDashboard(QWidget):
         self._square_output_path = "models/square_route_sac.zip"
         self._puck_alignment_output_path = "models/puck_x_alignment_sac.zip"
         self._staged_output_path = "models/staged_sac_skills.zip"
+        self._staged_baseline_path: str | None = None
         self._ppo_output_path = "models/final_curriculum_ppo.zip"
         self._build_ui()
 
@@ -142,6 +143,28 @@ class OrionTrainerDashboard(QWidget):
         controls_layout.addWidget(self.output_model_title)
         controls_layout.addWidget(self.output_path_label)
         controls_layout.addWidget(self.btn_choose_output)
+
+        self.baseline_title = QLabel("Baseline Model (optional)")
+        self.baseline_path_label = QLabel("None — train from scratch")
+        self.baseline_path_label.setWordWrap(True)
+        self.btn_choose_baseline = QPushButton("CHOOSE BASELINE MODEL")
+        self.btn_choose_baseline.clicked.connect(self._choose_baseline_path)
+        self.btn_clear_baseline = QPushButton("CLEAR BASELINE")
+        self.btn_clear_baseline.clicked.connect(self._clear_baseline_path)
+        self.baseline_stage_selector = QComboBox()
+        self.baseline_stage_selector.addItem("Continue from Stage 1: Alignment", 1)
+        self.baseline_stage_selector.addItem("Continue from Stage 2: Safe approach", 2)
+        self.baseline_stage_selector.setCurrentIndex(1)
+        self.baseline_stage_label = QLabel("Resume at")
+        for widget in (
+            self.baseline_title,
+            self.baseline_path_label,
+            self.btn_choose_baseline,
+            self.btn_clear_baseline,
+            self.baseline_stage_label,
+            self.baseline_stage_selector,
+        ):
+            controls_layout.addWidget(widget)
 
         self.btn_start = QPushButton("START TRAINING")
         self.btn_start.clicked.connect(self.start_training)
@@ -241,6 +264,25 @@ class OrionTrainerDashboard(QWidget):
                 self._sac_output_path = str(destination)
             self.output_path_label.setText(str(destination))
 
+    def _choose_baseline_path(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select trained SAC baseline",
+            str(Path(self._staged_baseline_path).parent)
+            if self._staged_baseline_path
+            else str(Path(self._staged_output_path).parent),
+            "Stable-Baselines3 model (*.zip)",
+        )
+        if path:
+            self._staged_baseline_path = str(Path(path))
+            self.baseline_path_label.setText(self._staged_baseline_path)
+            self.btn_clear_baseline.setEnabled(True)
+
+    def _clear_baseline_path(self) -> None:
+        self._staged_baseline_path = None
+        self.baseline_path_label.setText("None — train from scratch")
+        self.btn_clear_baseline.setEnabled(False)
+
     def start_training(self) -> None:
         """Start the selected training mode in its worker thread."""
         if self.trainer_worker is not None and self.trainer_worker.isRunning():
@@ -277,9 +319,15 @@ class OrionTrainerDashboard(QWidget):
                     learning_rate=self.learning_rate_input.value(),
                     buffer_size=self.buffer_size_input.value(),
                     output_path=self.output_path_label.text(),
+                    baseline_path=self._staged_baseline_path,
+                    baseline_stage=self.baseline_stage_selector.currentData(),
                     parent=self,
                 )
-                self.stage_label.setText("Current stage: waiting for alignment")
+                first_stage = self.baseline_stage_selector.currentData() if self._staged_baseline_path else 1
+                self.stage_label.setText(
+                    "Current stage: waiting for "
+                    + ("safe approach" if first_stage == 2 else "alignment")
+                )
             else:
                 self.trainer_worker = SACTrainerWorker(
                     total_timesteps=self.total_steps_input.value(),
@@ -375,6 +423,14 @@ class OrionTrainerDashboard(QWidget):
         self.learning_rate_input.setEnabled(not running)
         self.buffer_size_input.setEnabled(not running)
         self.btn_choose_output.setEnabled(not running)
+        is_staged = self.training_mode_selector.currentData() == "staged_sac"
+        self.btn_choose_baseline.setEnabled(not running and is_staged)
+        self.btn_clear_baseline.setEnabled(
+            not running and is_staged and self._staged_baseline_path is not None
+        )
+        self.baseline_stage_selector.setEnabled(
+            not running and is_staged and self._staged_baseline_path is not None
+        )
         self.training_mode_selector.setEnabled(not running)
         self.reward_mode_selector.setEnabled(
             not running
@@ -395,6 +451,19 @@ class OrionTrainerDashboard(QWidget):
         )
         self.total_steps_input.setEnabled(not is_ppo)
         self.btn_choose_output.setEnabled(self.btn_start.isEnabled())
+        self.baseline_title.setVisible(is_staged)
+        self.baseline_path_label.setVisible(is_staged)
+        self.btn_choose_baseline.setVisible(is_staged)
+        self.btn_clear_baseline.setVisible(is_staged)
+        self.baseline_stage_label.setVisible(is_staged)
+        self.baseline_stage_selector.setVisible(is_staged)
+        self.btn_choose_baseline.setEnabled(is_staged and self.btn_start.isEnabled())
+        self.btn_clear_baseline.setEnabled(
+            is_staged and self.btn_start.isEnabled() and self._staged_baseline_path is not None
+        )
+        self.baseline_stage_selector.setEnabled(
+            is_staged and self.btn_start.isEnabled() and self._staged_baseline_path is not None
+        )
         self.total_steps_label.setText(
             "Total Timesteps (fixed: 1,100,000)" if is_ppo else "Total Timesteps"
         )
@@ -433,9 +502,10 @@ class OrionTrainerDashboard(QWidget):
             )
         elif is_staged:
             self.mode_hint_label.setText(
-                "Trains four SAC phases in order: align, approach, gentle contact, "
-                "directed hit. Saves a separately loadable best checkpoint after each "
-                "phase. Uses CUDA when available; new staged models are capped at 500 mm/s per axis."
+                "Trains two SAC phases: alignment (20%) and safe approach (80%). "
+                "Optionally select a compatible trained SAC baseline and choose which "
+                "stage to resume. Uses CUDA when available; staged models are capped "
+                "at 500 mm/s per axis."
             )
         elif is_ppo:
             self.mode_hint_label.setText("Three-stage PPO hockey curriculum.")
