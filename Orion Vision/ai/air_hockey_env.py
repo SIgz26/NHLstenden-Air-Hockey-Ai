@@ -111,7 +111,6 @@ class AirHockeyGymEnv(gym.Env[np.ndarray, np.ndarray]):
         self._puck_velocity = np.zeros(2, dtype=np.float64)
         self._robot_position = np.zeros(2, dtype=np.float64)
         self._robot_velocity = np.zeros(2, dtype=np.float64)
-        self._pending_robot_velocity = np.zeros(2, dtype=np.float64)
         self._opponent_position = np.zeros(2, dtype=np.float64)
         self._opponent_velocity = np.zeros(2, dtype=np.float64)
         self._steps = 0
@@ -191,7 +190,6 @@ class AirHockeyGymEnv(gym.Env[np.ndarray, np.ndarray]):
         )
         self._robot_position[:] = (-0.55, self._rng.uniform(-0.15, 0.15))
         self._robot_velocity[:] = 0.0
-        self._pending_robot_velocity[:] = 0.0
         if self.opponent_type == "static":
             self._opponent_position[:] = (half_length * 0.72, 0.0)
         else:
@@ -212,8 +210,10 @@ class AirHockeyGymEnv(gym.Env[np.ndarray, np.ndarray]):
             self._robot_velocity,
             target_velocity,
         )
-        applied_target_velocity = self._pending_robot_velocity.copy()
-        self._pending_robot_velocity = target_velocity
+        # Apply this policy action during this step. Mallet acceleration and
+        # speed limits still model actuator dynamics without an extra hidden
+        # one-step command queue.
+        applied_target_velocity = target_velocity
 
         self._steps += 1
         previous_puck_x = float(self._puck_position[0])
@@ -249,8 +249,14 @@ class AirHockeyGymEnv(gym.Env[np.ndarray, np.ndarray]):
 
         # Bewaar relatieve snelheid voor impact berekening
         rel_vel_before = np.linalg.norm(self._robot_velocity - self._puck_velocity)
+        puck_forward_speed_before_contact = float(self._puck_velocity[0])
 
         robot_contact = self._resolve_mallet_puck_collision(self._robot_position, self._robot_velocity)
+        forward_impulse = (
+            max(0.0, float(self._puck_velocity[0]) - puck_forward_speed_before_contact)
+            if robot_contact
+            else 0.0
+        )
         opponent_contact = self._resolve_mallet_puck_collision(self._opponent_position, self._opponent_velocity)
         self._resolve_puck_walls()
 
@@ -307,16 +313,6 @@ class AirHockeyGymEnv(gym.Env[np.ndarray, np.ndarray]):
             alignment = max(0.0, 1.0 - (y_diff / half_width))
             reward += reward_profile["defensive_alignment"] * alignment
 
-        attack_distance = float(np.linalg.norm(self._puck_position - self._robot_position))
-        if (
-            self._puck_position[0] < 0.0
-            and self._robot_position[0] > self._puck_position[0]
-            and self._puck_velocity[0] > 0.8
-            and attack_distance < 0.40
-            and applied_target_velocity[0] > 0.5
-        ):
-            reward += 2.5 * min(1.0, self._puck_velocity[0] / 1.5)
-
         # 1. Wand penalty & buffer voor zijwanden (Y-as uitersten)
         # Voorkomt dat de robot tegen de zijrails van het H-portaal beukt of doordrukt
         y_threshold = 0.08  # 8 cm bufferzone aan beide zijwanden
@@ -356,9 +352,12 @@ class AirHockeyGymEnv(gym.Env[np.ndarray, np.ndarray]):
                     abs(applied_target_velocity[0]) / MALLET_REVERSE_MAX_SPEED_MPS
                 )
 
-        if robot_contact and rel_vel_before > 0.8:
+        if robot_contact:
             impact_strength = 0.5 + min(1.0, rel_vel_before / 1.5)
             reward += reward_profile["robot_contact"] * impact_strength
+            # Reward a useful forward change in puck velocity as well as
+            # contact, with fewer brittle thresholds than the old shot bonus.
+            reward += 0.5 * min(forward_impulse, 2.0)
 
         # 3. Positionering als puck op de helft van de tegenstander is
         if self._puck_position[0] >= 0.0:

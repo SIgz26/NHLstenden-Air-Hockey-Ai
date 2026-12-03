@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 import time
 import logging
+import shutil
 from collections import deque
 from pathlib import Path
 from typing import Any
@@ -156,6 +157,9 @@ class SACTrainerWorker(QThread):
         ("Stage 2: Static Opponent", "static"),
         ("Stage 3: Complex Opponent", "complex"),
     )
+    # Give the realistic, hardest opponent the largest share of the user's
+    # timestep budget while retaining enough steps for the earlier stages.
+    STAGE_WEIGHTS = (0.25, 0.30, 0.45)
 
     def __init__(
         self,
@@ -304,11 +308,12 @@ class SACTrainerWorker(QThread):
             if not output_path.is_absolute():
                 output_path = project_root / output_path
             stage_steps = [
-                self.total_timesteps // len(self.STAGES)
-                for _ in self.STAGES
+                int(self.total_timesteps * weight)
+                for weight in self.STAGE_WEIGHTS
             ]
             stage_steps[-1] += self.total_timesteps - sum(stage_steps)
             completed_steps = 0
+            run_id = str(time.time_ns())
 
             logger.info(
                 "Starting staged SAC training on %s with %d parallel envs",
@@ -328,8 +333,14 @@ class SACTrainerWorker(QThread):
                     reward_mode=self.reward_mode,
                     opponent_type=opponent_type,
                 )
-                best_model_dir = project_root / "models" / f"best_sac_stage{stage_index + 1}"
-                eval_log_dir = project_root / "models" / "sac_eval_logs" / f"stage{stage_index + 1}"
+                best_model_dir = (
+                    project_root / "models" / "sac_runs" / run_id
+                    / f"stage{stage_index + 1}" / "best"
+                )
+                eval_log_dir = (
+                    project_root / "models" / "sac_runs" / run_id
+                    / f"stage{stage_index + 1}" / "eval"
+                )
                 best_model_dir.mkdir(parents=True, exist_ok=True)
                 eval_log_dir.mkdir(parents=True, exist_ok=True)
                 stop_callback = StopTrainingOnNoModelImprovement(
@@ -391,7 +402,14 @@ class SACTrainerWorker(QThread):
                 stage_output = output_path.with_name(
                     f"{output_path.stem}_stage{stage_index + 1}.zip"
                 ) if stage_index < len(self.STAGES) - 1 else output_path
-                saved_path = self._save_current_model(stage_output)
+                best_checkpoint = best_model_dir / "best_model.zip"
+                if stage_index == len(self.STAGES) - 1 and best_checkpoint.is_file():
+                    stage_output.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(best_checkpoint, stage_output)
+                    saved_path = stage_output
+                    logger.info("Saved best stage %d evaluation checkpoint to %s", stage_index + 1, saved_path)
+                else:
+                    saved_path = self._save_current_model(stage_output)
                 if stage_index == len(self.STAGES) - 1:
                     self.model_saved.emit(str(saved_path))
 
