@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from importlib import import_module
 from pathlib import Path
+import time
 from typing import TYPE_CHECKING, Any
 
 from core.coordinate_contract import physical_state_to_observation
@@ -205,6 +206,32 @@ class LiveSACController:
         observation = self._model_observation(
             self.sim_bridge.get_observation_vector()
         )
+        now = time.monotonic()
+        if now - getattr(self, "_last_observation_log", 0.0) >= 1.0:
+            names = {
+                0: "puck_lengte",
+                1: "puck_breedte",
+                2: "puck_snelheid_lengte",
+                3: "puck_snelheid_breedte",
+                4: "tegenstander_lengte",
+                5: "tegenstander_breedte",
+                6: "robot_lengte",
+                7: "robot_breedte",
+                8: "relatieve_lengte",
+                9: "relatieve_breedte",
+                10: "relatieve_snelheid_lengte",
+                11: "relatieve_snelheid_breedte",
+            }
+            indices_to_log = (0,)  # Voeg hier indices toe, bijvoorbeeld (0, 1, 2).
+            print(
+                "Modelinvoer:",
+                {
+                    names[index]: round(float(observation[index]), 3)
+                    for index in indices_to_log
+                    if index < len(observation)
+                },
+            )
+            self._last_observation_log = now
 
         with get_torch_runtime().no_grad():
             prediction = self.model.predict(observation, deterministic=True)
