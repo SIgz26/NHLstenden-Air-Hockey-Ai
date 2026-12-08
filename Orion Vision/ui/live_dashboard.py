@@ -8,7 +8,8 @@ from PyQt5.QtCore import Qt, pyqtSignal, QSettings, QTimer
 from PyQt5.QtGui import QPixmap
 from PyQt5.QtWidgets import (
     QCheckBox, QComboBox, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout,
-    QFileDialog, QLabel, QMessageBox, QPushButton, QSizePolicy, QSlider, QVBoxLayout, QWidget,
+    QFileDialog, QLabel, QMessageBox, QPushButton, QSizePolicy, QSlider, QToolButton,
+    QVBoxLayout, QWidget,
 )
 
 from core.live_worker import LiveCameraWorker
@@ -85,6 +86,48 @@ class ClickableVideoLabel(QLabel):
                     return
 
         super().mousePressEvent(event)
+
+
+class CollapsibleSection(QFrame):
+    """Compact section that keeps secondary controls out of the way."""
+
+    def __init__(
+        self,
+        title: str,
+        content: QWidget,
+        *,
+        expanded: bool = False,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("CollapsibleSection")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(2)
+
+        self.toggle = QToolButton()
+        self.toggle.setCheckable(True)
+        self.toggle.setChecked(expanded)
+        self.toggle.setText(title)
+        self.toggle.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.toggle.setArrowType(
+            Qt.DownArrow if expanded else Qt.RightArrow
+        )
+        self.toggle.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.toggle.setStyleSheet(
+            "QToolButton { color: #b7e477; font-weight: bold; "
+            "text-align: left; padding: 6px 2px; border: 0; }"
+        )
+        self.toggle.toggled.connect(self._set_expanded)
+        layout.addWidget(self.toggle)
+
+        self.content = content
+        layout.addWidget(content)
+        self._set_expanded(expanded)
+
+    def _set_expanded(self, expanded: bool) -> None:
+        self.content.setVisible(expanded)
+        self.toggle.setArrowType(Qt.DownArrow if expanded else Qt.RightArrow)
 
 
 class OrionLiveDashboard(QWidget):
@@ -190,11 +233,16 @@ class OrionLiveDashboard(QWidget):
         layout.setContentsMargins(20, 20, 20, 20)
         layout.setSpacing(12)
 
-        layout.addWidget(self._section_label("CAMERA DEVICE"))
+        layout.addWidget(self._section_label("QUICK ACCESS"))
 
         self.combo_camera = QComboBox()
         self.btn_refresh_cams = QPushButton("REFRESH CAMERAS")
         self.btn_refresh_cams.clicked.connect(self.refresh_cameras)
+        camera_row = QHBoxLayout()
+        camera_row.addWidget(QLabel("Camera"))
+        camera_row.addWidget(self.combo_camera, stretch=1)
+        camera_row.addWidget(self.btn_refresh_cams)
+        layout.addLayout(camera_row)
 
         self.combo_engine = QComboBox()
         self.combo_engine.addItems([
@@ -209,6 +257,15 @@ class OrionLiveDashboard(QWidget):
 
         self.btn_start = QPushButton("START LIVE STREAM")
         self.btn_start.clicked.connect(self.toggle_stream)
+        filter_row = QHBoxLayout()
+        filter_row.addWidget(QLabel("Filter"))
+        filter_row.addWidget(self.combo_engine, stretch=1)
+        layout.addLayout(filter_row)
+        layout.addWidget(self.btn_start)
+
+        self.btn_auto_calibrate_table = QPushButton("AUTO-KALIBREER (4 CIRKELS)")
+        self.btn_auto_calibrate_table.clicked.connect(self._auto_calibrate_table)
+        layout.addWidget(self.btn_auto_calibrate_table)
 
         self.btn_debug = QPushButton("DEBUG")
         self.btn_debug.clicked.connect(self._open_debug_window)
@@ -216,62 +273,64 @@ class OrionLiveDashboard(QWidget):
         self.status_label = QLabel("Status: Selecteer een camera")
         self.status_label.setWordWrap(True)
 
-        for widget in (
-            self.combo_camera, self.combo_engine,
-            self.btn_refresh_cams, self.btn_start,
-            self.btn_debug, self.status_label,
-        ):
-            layout.addWidget(widget)
-
         self.chk_show_table_overlay = QCheckBox("Show Table Overlay")
         self.chk_show_table_overlay.setChecked(True)
         self.chk_show_table_overlay.setStyleSheet(
             "QCheckBox { color: #E0E0E0; font-weight: bold; }"
         )
         self.chk_show_table_overlay.toggled.connect(self._on_toggle_table_overlay)
-        layout.addWidget(self.chk_show_table_overlay)
+        camera_options = QWidget()
+        camera_options_layout = QVBoxLayout(camera_options)
+        camera_options_layout.setContentsMargins(8, 2, 8, 4)
+        camera_options_layout.addWidget(self.btn_debug)
+        camera_options_layout.addWidget(self.chk_show_table_overlay)
 
         calibration_buttons = QHBoxLayout()
         self.btn_calibrate_table_corners = QPushButton("CALIBRATE TABLE CORNERS")
         self.btn_calibrate_table_corners.clicked.connect(self._start_table_calibration)
         calibration_buttons.addWidget(self.btn_calibrate_table_corners)
-        self.btn_auto_calibrate_table = QPushButton("Auto-Kalibreer (4 Cirkels)")
-        self.btn_auto_calibrate_table.clicked.connect(self._auto_calibrate_table)
-        calibration_buttons.addWidget(self.btn_auto_calibrate_table)
-        layout.addLayout(calibration_buttons)
+        camera_options_layout.addLayout(calibration_buttons)
         self.btn_reset_table_corners = QPushButton("RESET CORNERS")
         self.btn_reset_table_corners.clicked.connect(self._reset_table_corners)
-        layout.addWidget(self.btn_reset_table_corners)
+        camera_options_layout.addWidget(self.btn_reset_table_corners)
+        layout.addWidget(CollapsibleSection("CAMERA OPTIONS", camera_options))
 
-        layout.addWidget(self._divider())
+        vision_options = QWidget()
+        vision_options_layout = QVBoxLayout(vision_options)
+        vision_options_layout.setContentsMargins(8, 2, 8, 4)
 
         # View mode
-        layout.addWidget(self._section_label("VIEW MODE"))
+        vision_options_layout.addWidget(QLabel("View mode"))
         self.combo_view = QComboBox()
         self.combo_view.addItems([
             "Single View (Live Result)",
             "Dual View (Result + Mask)",
         ])
         self.combo_view.currentIndexChanged.connect(self._change_view_mode)
-        layout.addWidget(self.combo_view)
-
-        layout.addWidget(self._divider())
+        vision_options_layout.addWidget(self.combo_view)
 
         # Fisheye correction
-        layout.addWidget(self._section_label("FISHEYE CORRECTION"))
+        vision_options_layout.addWidget(QLabel("Fisheye correction"))
         self.fisheye_enabled = QCheckBox("Apply correction")
         self.fisheye_enabled.setChecked(True)
         self.fisheye_enabled.stateChanged.connect(self._sync_vision_settings)
-        layout.addWidget(self.fisheye_enabled)
+        vision_options_layout.addWidget(self.fisheye_enabled)
 
-        self.fisheye_k1_slider = self._add_numeric_slider("k1", -1000, 500, -400, 1000, layout)
-        self.fisheye_k2_slider = self._add_numeric_slider("k2", -300, 300, 50, 1000, layout)
+        self.fisheye_k1_slider = self._add_numeric_slider(
+            "k1", -1000, 500, -400, 1000, vision_options_layout
+        )
+        self.fisheye_k2_slider = self._add_numeric_slider(
+            "k2", -300, 300, 50, 1000, vision_options_layout
+        )
 
-        layout.addWidget(self._section_label("ENGINE SETTINGS"))
+        vision_options_layout.addWidget(QLabel("Engine settings"))
         self.engine_settings_widget = QWidget()
         self.engine_settings_layout = QVBoxLayout(self.engine_settings_widget)
         self.engine_settings_layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.engine_settings_widget)
+        vision_options_layout.addWidget(self.engine_settings_widget)
+        layout.addWidget(CollapsibleSection("VIEW & FILTER OPTIONS", vision_options))
+
+        layout.addWidget(self.status_label)
 
         self.engine_setting_controls = {}
         self.hsv_slider_map = {}
@@ -317,12 +376,38 @@ class OrionLiveDashboard(QWidget):
         btn_row.addWidget(self.btn_open_digital_twin)
         layout.addLayout(btn_row)
 
+        # Keep the camera image as the main element of the live view.
+        self.feed_primary = ClickableVideoLabel("Live Camera Feed (Offline)")
+        self.feed_primary.setAlignment(Qt.AlignCenter)
+        self.feed_primary.setStyleSheet(
+            "background-color: #0c0a0a; border: 1px solid #503422;"
+        )
+        self.feed_primary.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        self.feed_primary.color_picked.connect(self._handle_color_picked)
+        self.feed_primary.table_corner_picked.connect(self._on_table_corner_picked)
+
+        self.feed_secondary = QLabel("Live Mask Feed")
+        self.feed_secondary.setAlignment(Qt.AlignCenter)
+        self.feed_secondary.setStyleSheet(
+            "background-color: #0c0a0a; border: 1px solid #503422;"
+        )
+        self.feed_secondary.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        self.feed_secondary.hide()
+
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.addWidget(self.feed_primary, 0, 0)
+        grid.addWidget(self.feed_secondary, 0, 1)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
+        layout.addLayout(grid, stretch=1)
+
         agent_panel = QFrame()
         agent_panel.setObjectName("CardFrame")
         agent_layout = QVBoxLayout(agent_panel)
         agent_layout.setContentsMargins(12, 8, 12, 8)
         agent_layout.setSpacing(6)
-        agent_layout.addWidget(self._section_label("AI AGENT CONTROL"))
+        agent_layout.addWidget(self._section_label("CONTROLLER / OPPONENT"))
 
         self.combo_controller = QComboBox()
         self.combo_controller.addItems(
@@ -335,6 +420,8 @@ class OrionLiveDashboard(QWidget):
                 "Attacker",
                 "Defender",
                 "Striker Defender",
+                "Corner Opponent",
+                "Experimental",
                 "Muisbesturing (Virtual Twin)",
             ]
         )
@@ -388,32 +475,12 @@ class OrionLiveDashboard(QWidget):
         agent_layout.addWidget(self.btn_enable_robot_motion)
 
         layout.addWidget(agent_panel)
-        layout.addWidget(self._build_alignment_panel())
-
-        self.feed_primary = ClickableVideoLabel("Live Camera Feed (Offline)")
-        self.feed_primary.setAlignment(Qt.AlignCenter)
-        self.feed_primary.setStyleSheet(
-            "background-color: #0c0a0a; border: 1px solid #503422;"
+        layout.addWidget(
+            CollapsibleSection(
+                "ALIGNMENT & FINE TUNING",
+                self._build_alignment_panel(),
+            )
         )
-        self.feed_primary.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
-        self.feed_primary.color_picked.connect(self._handle_color_picked)
-        self.feed_primary.table_corner_picked.connect(self._on_table_corner_picked)
-
-        self.feed_secondary = QLabel("Live Mask Feed")
-        self.feed_secondary.setAlignment(Qt.AlignCenter)
-        self.feed_secondary.setStyleSheet(
-            "background-color: #0c0a0a; border: 1px solid #503422;"
-        )
-        self.feed_secondary.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
-        self.feed_secondary.hide()
-
-        grid = QGridLayout()
-        grid.setContentsMargins(0, 0, 0, 0)
-        grid.addWidget(self.feed_primary,   0, 0)
-        grid.addWidget(self.feed_secondary, 0, 1)
-        grid.setColumnStretch(0, 1)
-        grid.setColumnStretch(1, 1)
-        layout.addLayout(grid)
         return card
 
     def _build_alignment_panel(self) -> QFrame:

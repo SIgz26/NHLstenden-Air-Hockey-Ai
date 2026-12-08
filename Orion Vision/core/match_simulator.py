@@ -10,6 +10,8 @@ from stable_baselines3 import PPO, SAC
 
 from ai.air_hockey_env import AirHockeyGymEnv
 from ai.opponents.basic import BasicHit
+from ai.opponents.corner import CornerAwareStrikerOpponent
+from ai.opponents.experimentel import ReceiveStrikerOpponent
 from core.coordinate_contract import (
     ROBOT_LENGTH_BOUNDS_M,
     ROBOT_WIDTH_BOUNDS_M,
@@ -146,11 +148,23 @@ class MatchSimulator:
             puck_start_side="opponent",
         )
         if mode == AI_VS_SCRIPTED:
-            if scripted_opponent not in ("Complex Opponent", "Basic Hit"):
+            if scripted_opponent not in (
+                "Complex Opponent",
+                "Basic Hit",
+                "Experimental",
+                "Corner Opponent",
+            ):
                 self.env.close()
-                raise ValueError("scripted_opponent must be 'Complex Opponent' or 'Basic Hit'")
+                raise ValueError(
+                    "scripted_opponent must be 'Complex Opponent', 'Basic Hit', "
+                    "'Experimental', or 'Corner Opponent'"
+                )
             if scripted_opponent == "Basic Hit":
                 self.env.opponent = BasicHit()
+            elif scripted_opponent == "Experimental":
+                self.env.opponent = ReceiveStrikerOpponent()
+            elif scripted_opponent == "Corner Opponent":
+                self.env.opponent = CornerAwareStrikerOpponent()
         self.scripted_opponent = scripted_opponent
         self.observation, _ = self.env.reset(seed=seed)
         self._reset_policy_states()

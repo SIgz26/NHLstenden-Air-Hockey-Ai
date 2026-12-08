@@ -112,6 +112,23 @@ def test_ai_vs_scripted_uses_complex_opponent(monkeypatch):
     simulator.close()
 
 
+def test_ai_vs_scripted_can_select_corner_opponent(monkeypatch):
+    class DummyModel:
+        def predict(self, observation, deterministic=True):
+            return np.zeros(2, dtype=np.float32), None
+
+    monkeypatch.setattr("core.match_simulator.load_policy", lambda _path: DummyModel())
+    simulator = MatchSimulator(
+        AI_VS_SCRIPTED,
+        model_a_path="left.zip",
+        seed=9,
+        scripted_opponent="Corner Opponent",
+    )
+
+    assert simulator.env.opponent.__class__.__name__ == "CornerAwareStrikerOpponent"
+    simulator.close()
+
+
 def test_playground_mode_selection_exposes_only_required_model_controls(monkeypatch, tmp_path):
     app = QApplication.instance() or QApplication([])
     model_file = tmp_path / "demo.zip"

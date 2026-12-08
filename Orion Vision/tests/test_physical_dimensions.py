@@ -19,6 +19,8 @@ from core.coordinate_contract import (
     PUCK_DIAMETER_MM,
     PUCK_RADIUS_M,
     PUCK_RADIUS_MM,
+    GOAL_WIDTH_M,
+    GOAL_WIDTH_MM,
 )
 from core.sim_bridge import SimBridge
 from ui.widgets.digital_twin_widget import DigitalTwinWidget
@@ -35,11 +37,16 @@ def test_physical_dimensions_are_shared_by_simulation_and_digital_twin():
     assert PUCK_RADIUS_MM == 36.5
     assert MALLET_PUCK_COLLISION_DISTANCE_M == 0.084
     assert MALLET_PUCK_COLLISION_DISTANCE_MM == 84.0
+    assert GOAL_WIDTH_M == 0.25
+    assert GOAL_WIDTH_MM == 250.0
 
     for consumer in (AirHockeyGymEnv, SimBridge, DigitalTwinWidget):
         assert consumer.MALLET_RADIUS_M == 0.0475
         assert consumer.PUCK_RADIUS_M == 0.0365
         assert consumer.MALLET_PUCK_COLLISION_DISTANCE_M == 0.084
+
+    assert AirHockeyGymEnv.GOAL_WIDTH_M == GOAL_WIDTH_M
+    assert DigitalTwinWidget.GOAL_WIDTH_M == GOAL_WIDTH_M
 
     physical_field = QRectF(0.0, 0.0, 1940.0, 1020.0)
     assert DigitalTwinWidget._robot_marker_radius(physical_field) == 47.5

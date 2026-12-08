@@ -159,6 +159,8 @@ class PlaygroundDashboard(QWidget):
         self.scripted_opponent_selector = QComboBox()
         self.scripted_opponent_selector.addItem("Complex Opponent", "Complex Opponent")
         self.scripted_opponent_selector.addItem("Basic Hit", "Basic Hit")
+        self.scripted_opponent_selector.addItem("Experimental", "Experimental")
+        self.scripted_opponent_selector.addItem("Corner Opponent", "Corner Opponent")
         self.scripted_opponent_label = QLabel("Scripted opponent")
         setup.addWidget(self.scripted_opponent_label)
         setup.addWidget(self.scripted_opponent_selector)

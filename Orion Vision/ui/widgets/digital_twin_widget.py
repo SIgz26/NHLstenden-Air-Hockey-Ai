@@ -15,6 +15,7 @@ from core.coordinate_contract import (
     MALLET_RADIUS_M as CONTRACT_MALLET_RADIUS_M,
     PUCK_DIAMETER_M as CONTRACT_PUCK_DIAMETER_M,
     PUCK_RADIUS_M as CONTRACT_PUCK_RADIUS_M,
+    GOAL_WIDTH_M as CONTRACT_GOAL_WIDTH_M,
     TABLE_LENGTH_M,
     TABLE_WIDTH_M,
 )
@@ -43,6 +44,7 @@ class DigitalTwinWidget(QWidget):
     PUCK_DIAMETER_M = CONTRACT_PUCK_DIAMETER_M
     PUCK_RADIUS_M = CONTRACT_PUCK_RADIUS_M
     MALLET_PUCK_COLLISION_DISTANCE_M = CONTRACT_MALLET_PUCK_COLLISION_DISTANCE_M
+    GOAL_WIDTH_M = CONTRACT_GOAL_WIDTH_M
     CENTER_CIRCLE_RADIUS_RATIO = 0.12
     ACTION_PIXELS_PER_MPS = 100.0
     MIN_ACTION_VECTOR_PIXELS = 40.0
@@ -455,7 +457,7 @@ class DigitalTwinWidget(QWidget):
         painter.restore()
 
         goal_width = field.width() * 0.055
-        goal_height = field.height() * 0.32
+        goal_height = field.height() * (self.GOAL_WIDTH_M / TABLE_WIDTH_M)
         goal_y = field.center().y() - goal_height / 2.0
         painter.setPen(QPen(QColor("#d47b4a"), 3.0))
         painter.drawLine(QPointF(field.left(), goal_y), QPointF(field.left(), goal_y + goal_height))

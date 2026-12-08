@@ -12,7 +12,9 @@ from PyQt5.QtCore import QThread, pyqtSignal
 from ai.opponents.attacker import AttackerOpponent, ComplexOpponent
 from ai.opponents.basic import BasicHit
 from ai.opponents.base_opponent import BaseOpponent
+from ai.opponents.corner import CornerAwareStrikerOpponent
 from ai.opponents.defender import DefenderOpponent
+from ai.opponents.experimentel import ReceiveStrikerOpponent
 from ai.opponents.striker_defender import SimpleStrikerOpponent
 from core.coordinate_contract import MALLET_RADIUS_M
 from core.opcua_worker import limit_velocity
@@ -26,6 +28,8 @@ OPPONENTS: dict[str, type[BaseOpponent]] = {
     "Attacker": AttackerOpponent,
     "Defender": DefenderOpponent,
     "Striker Defender": SimpleStrikerOpponent,
+    "Corner Opponent": CornerAwareStrikerOpponent,
+    "Experimental": ReceiveStrikerOpponent,
 }
 
 
