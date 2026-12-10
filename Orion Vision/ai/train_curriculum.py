@@ -29,7 +29,12 @@ except ImportError:
 TENSORBOARD_LOG = str(ROOT_DIR / "sac_air_hockey_tensorboard") if TENSORBOARD_AVAILABLE else None
 
 
-def make_env(opponent_type: str, seed: int = 0, reward_mode: str = "aggressive"):
+def make_env(
+    opponent_type: str,
+    seed: int = 0,
+    reward_mode: str = "aggressive",
+    opponent_speed_scale: float = 1.0,
+):
     """Build a monitored single-agent env for a curriculum stage."""
 
     def _factory():
@@ -38,6 +43,7 @@ def make_env(opponent_type: str, seed: int = 0, reward_mode: str = "aggressive")
             seed=seed,
             reward_mode=reward_mode,
             opponent_type=opponent_type,
+            opponent_speed_scale=opponent_speed_scale,
         )
         log_dir = ROOT_DIR / "training_logs" / opponent_type
         log_dir.mkdir(parents=True, exist_ok=True)
@@ -58,10 +64,11 @@ def train_stage(
     eval_freq: int = 10_000,
     eval_episodes: int = 10,
     early_stop_patience: int | None = 6,
+    opponent_speed_scale: float = 1.0,
 ):
     """Train or continue PPO for one curriculum stage with Best Model Saving and Early Stopping."""
-    env = make_env(opponent_type=opponent_type, seed=seed, reward_mode=reward_mode)
-    eval_env = make_env(opponent_type=opponent_type, seed=seed + 1000, reward_mode=reward_mode)
+    env = make_env(opponent_type=opponent_type, seed=seed, reward_mode=reward_mode, opponent_speed_scale=opponent_speed_scale)
+    eval_env = make_env(opponent_type=opponent_type, seed=seed + 1000, reward_mode=reward_mode, opponent_speed_scale=opponent_speed_scale)
 
     model_path = Path(save_name).expanduser()
     if not model_path.is_absolute():

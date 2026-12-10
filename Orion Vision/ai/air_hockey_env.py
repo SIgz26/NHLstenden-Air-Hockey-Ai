@@ -125,6 +125,10 @@ class AirHockeyGymEnv(gym.Env[np.ndarray, np.ndarray]):
     CONTACT_SLOP_M = 1e-5
 
     VALID_OPPONENT_TYPES = ("none", "static", "complex")
+    # This is deliberately a simulation-only difficulty control.  It scales
+    # the scripted controller request before the normal simulated mallet
+    # dynamics; it is not a PLC or robot velocity limit.
+    OPPONENT_SPEED_SCALE_BOUNDS = (0.0, 1.0)
 
     def __init__(
         self,
@@ -133,12 +137,14 @@ class AirHockeyGymEnv(gym.Env[np.ndarray, np.ndarray]):
         reward_mode: str = "aggressive",
         opponent_type: str = "complex",
         puck_start_side: str = "opponent",
+        opponent_speed_scale: float = 1.0,
     ) -> None:
         super().__init__()
         if max_episode_steps < 1:
             raise ValueError("max_episode_steps must be at least 1")
         self.reward_mode = self._resolve_reward_mode(reward_mode)
         self.opponent_type = self._resolve_opponent_type(opponent_type)
+        self.opponent_speed_scale = self._resolve_opponent_speed_scale(opponent_speed_scale)
         if puck_start_side not in ("robot", "opponent"):
             raise ValueError("puck_start_side must be 'robot' or 'opponent'")
         self.puck_start_side = puck_start_side
@@ -173,6 +179,16 @@ class AirHockeyGymEnv(gym.Env[np.ndarray, np.ndarray]):
         if value not in AirHockeyGymEnv.VALID_OPPONENT_TYPES:
             valid_types = ", ".join(AirHockeyGymEnv.VALID_OPPONENT_TYPES)
             raise ValueError(f"opponent_type must be one of: {valid_types}")
+        return value
+
+    @classmethod
+    def _resolve_opponent_speed_scale(cls, opponent_speed_scale: float) -> float:
+        value = float(opponent_speed_scale)
+        minimum, maximum = cls.OPPONENT_SPEED_SCALE_BOUNDS
+        if not np.isfinite(value) or not minimum <= value <= maximum:
+            raise ValueError(
+                f"opponent_speed_scale must be between {minimum} and {maximum}"
+            )
         return value
 
     @staticmethod
@@ -277,6 +293,7 @@ class AirHockeyGymEnv(gym.Env[np.ndarray, np.ndarray]):
                 self._puck_position, self._puck_velocity, self._opponent_position,
                 self.FIELD_LENGTH_M, self.FIELD_WIDTH_M, self.MALLET_RADIUS_M
             )
+            desired_opponent_vel = np.asarray(desired_opponent_vel, dtype=np.float64) * self.opponent_speed_scale
             self._advance_mallet(self._opponent_position, self._opponent_velocity, desired_opponent_vel,
                                  (self.MALLET_RADIUS_M, half_length - self.MALLET_RADIUS_M))
         elif self.opponent_type == "static":

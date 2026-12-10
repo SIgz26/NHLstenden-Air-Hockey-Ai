@@ -170,6 +170,7 @@ class SACTrainerWorker(QThread):
         output_path: str | Path = "models/trained_sac_model.zip",
         n_envs: int = 8,
         reward_mode: str = "aggressive",
+        opponent_speed_scale: float = 1.0,
         parent=None,
     ) -> None:
         super().__init__(parent)
@@ -188,6 +189,9 @@ class SACTrainerWorker(QThread):
             raise ValueError("n_envs must be at least 1")
         self.output_path = Path(output_path)
         self.reward_mode = AirHockeyGymEnv._resolve_reward_mode(reward_mode)
+        self.opponent_speed_scale = AirHockeyGymEnv._resolve_opponent_speed_scale(
+            opponent_speed_scale
+        )
         self._pause_event = threading.Event()
         self._stop_event = threading.Event()
         self._model: Any | None = None
@@ -230,6 +234,7 @@ class SACTrainerWorker(QThread):
                     env_kwargs={
                         "reward_mode": self.reward_mode,
                         "opponent_type": opponent_type,
+                        "opponent_speed_scale": self.opponent_speed_scale,
                     },
                 )
             except Exception as exc:  # pragma: no cover - multiprocessing fallback
@@ -241,6 +246,7 @@ class SACTrainerWorker(QThread):
         return AirHockeyGymEnv(
             reward_mode=self.reward_mode,
             opponent_type=opponent_type,
+            opponent_speed_scale=self.opponent_speed_scale,
         )
 
     def run(self) -> None:
@@ -333,6 +339,7 @@ class SACTrainerWorker(QThread):
                 eval_env = AirHockeyGymEnv(
                     reward_mode=self.reward_mode,
                     opponent_type=opponent_type,
+                    opponent_speed_scale=self.opponent_speed_scale,
                 )
                 best_model_dir = (
                     project_root / "models" / "sac_runs" / run_id

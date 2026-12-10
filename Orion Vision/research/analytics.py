@@ -94,6 +94,7 @@ def evaluate_model(
     seed: int | None = None,
     algorithm: str = "sac",
     opponent_type: str = "complex",
+    opponent_speed_scale: float = 1.0,
 ) -> tuple[pd.DataFrame, dict[str, float]]:
     """Run deterministic episodes and summarize goals, shots, speed, and response latency.
 
@@ -108,6 +109,7 @@ def evaluate_model(
         max_episode_steps=max_steps,
         seed=seed,
         opponent_type=opponent_type,
+        opponent_speed_scale=opponent_speed_scale,
     )
     model_file = Path(model_path).expanduser()
     if not model_file.is_absolute():
@@ -207,6 +209,52 @@ def evaluate_model(
     }
     env.close()
     return results, summary
+
+
+def compare_opponent_speeds(
+    model_path: str | Path,
+    opponent_speed_scales: list[float] | tuple[float, ...],
+    episodes: int = 100,
+    reward_mode: str = "aggressive",
+    max_steps: int = 1000,
+    seed: int = 7,
+    algorithm: str = "sac",
+    opponent_type: str = "complex",
+) -> pd.DataFrame:
+    """Evaluate identical seeded scenarios at several scripted-opponent speeds.
+
+    Each speed is evaluated with the same episode seed sequence.  The returned
+    rows report wins, losses, draws, and goals so a difficulty level can be
+    selected from outcomes rather than intuition.
+    """
+    scales = tuple(float(scale) for scale in opponent_speed_scales)
+    if not scales:
+        raise ValueError("opponent_speed_scales must not be empty")
+    rows: list[dict[str, float | int]] = []
+    for scale in scales:
+        _, summary = evaluate_model(
+            model_path=model_path,
+            episodes=episodes,
+            reward_mode=reward_mode,
+            max_steps=max_steps,
+            seed=seed,
+            algorithm=algorithm,
+            opponent_type=opponent_type,
+            opponent_speed_scale=scale,
+        )
+        losses = episodes - int(summary["wins"]) - int(summary["draws"])
+        rows.append(
+            {
+                "opponent_speed_scale": scale,
+                "wins": int(summary["wins"]),
+                "losses": losses,
+                "draws": int(summary["draws"]),
+                "goals_for": int(summary["goals_for"]),
+                "goals_against": int(summary["goals_against"]),
+                "win_rate": float(summary["win_rate"]),
+            }
+        )
+    return pd.DataFrame(rows)
 
 
 def plot_tensorboard_metrics(metrics: dict[str, pd.DataFrame], selected_tags: list[str] | None = None) -> dict[str, Any]:

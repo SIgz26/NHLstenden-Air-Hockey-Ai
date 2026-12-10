@@ -12,6 +12,7 @@ from ai.air_hockey_env import AirHockeyGymEnv
 from ai.opponents.basic import BasicHit
 from ai.opponents.corner import CornerAwareStrikerOpponent
 from ai.opponents.experimentel import ReceiveStrikerOpponent
+from ai.opponents.modular import ModularOpponent
 from core.coordinate_contract import (
     ROBOT_LENGTH_BOUNDS_M,
     ROBOT_WIDTH_BOUNDS_M,
@@ -123,6 +124,7 @@ class MatchSimulator:
         model_b_path: str | Path | None = None,
         seed: int | None = None,
         scripted_opponent: str = "Complex Opponent",
+        opponent_speed_scale: float = 1.0,
     ) -> None:
         if mode not in MATCH_MODES:
             raise ValueError(f"mode must be one of: {', '.join(MATCH_MODES)}")
@@ -146,6 +148,7 @@ class MatchSimulator:
             seed=seed,
             opponent_type=opponent_type,
             puck_start_side="opponent",
+            opponent_speed_scale=opponent_speed_scale,
         )
         if mode == AI_VS_SCRIPTED:
             if scripted_opponent not in (
@@ -153,11 +156,12 @@ class MatchSimulator:
                 "Basic Hit",
                 "Experimental",
                 "Corner Opponent",
+                "Modular Opponent",
             ):
                 self.env.close()
                 raise ValueError(
                     "scripted_opponent must be 'Complex Opponent', 'Basic Hit', "
-                    "'Experimental', or 'Corner Opponent'"
+                    "'Experimental', 'Corner Opponent', or 'Modular Opponent'"
                 )
             if scripted_opponent == "Basic Hit":
                 self.env.opponent = BasicHit()
@@ -165,6 +169,8 @@ class MatchSimulator:
                 self.env.opponent = ReceiveStrikerOpponent()
             elif scripted_opponent == "Corner Opponent":
                 self.env.opponent = CornerAwareStrikerOpponent()
+            elif scripted_opponent == "Modular Opponent":
+                self.env.opponent = ModularOpponent()
         self.scripted_opponent = scripted_opponent
         self.observation, _ = self.env.reset(seed=seed)
         self._reset_policy_states()

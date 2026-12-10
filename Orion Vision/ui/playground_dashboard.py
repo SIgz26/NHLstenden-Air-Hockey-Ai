@@ -18,6 +18,7 @@ from PyQt5.QtWidgets import (
     QPushButton,
     QVBoxLayout,
     QWidget,
+    QSlider,
 )
 
 from ai.air_hockey_env import AirHockeyGymEnv
@@ -161,9 +162,20 @@ class PlaygroundDashboard(QWidget):
         self.scripted_opponent_selector.addItem("Basic Hit", "Basic Hit")
         self.scripted_opponent_selector.addItem("Experimental", "Experimental")
         self.scripted_opponent_selector.addItem("Corner Opponent", "Corner Opponent")
+        self.scripted_opponent_selector.addItem("Modular Opponent", "Modular Opponent")
         self.scripted_opponent_label = QLabel("Scripted opponent")
         setup.addWidget(self.scripted_opponent_label)
         setup.addWidget(self.scripted_opponent_selector)
+
+        self.opponent_speed_label = QLabel("Opponent speed: 100%")
+        self.opponent_speed_slider = QSlider(Qt.Horizontal)
+        self.opponent_speed_slider.setRange(0, 100)
+        self.opponent_speed_slider.setValue(100)
+        self.opponent_speed_slider.valueChanged.connect(
+            lambda value: self.opponent_speed_label.setText(f"Opponent speed: {value}%")
+        )
+        setup.addWidget(self.opponent_speed_label)
+        setup.addWidget(self.opponent_speed_slider)
 
         self.model_a_selector = QComboBox()
         self.model_b_selector = QComboBox()
@@ -273,6 +285,9 @@ class PlaygroundDashboard(QWidget):
         self.scripted_opponent_label.setVisible(mode == AI_VS_SCRIPTED)
         self.scripted_opponent_selector.setVisible(mode == AI_VS_SCRIPTED)
         self.scripted_opponent_selector.setEnabled(mode == AI_VS_SCRIPTED)
+        self.opponent_speed_label.setVisible(mode == AI_VS_SCRIPTED)
+        self.opponent_speed_slider.setVisible(mode == AI_VS_SCRIPTED)
+        self.opponent_speed_slider.setEnabled(mode == AI_VS_SCRIPTED)
         self.model_a_selector.setEnabled(needs_model_a)
         self.btn_model_a.setEnabled(needs_model_a)
         self.model_b_selector.setEnabled(needs_model_b)
@@ -304,6 +319,7 @@ class PlaygroundDashboard(QWidget):
                 model_b_path=self._selected_model_path(self.model_b_selector),
                 seed=int(time.time_ns() % (2**32)),
                 scripted_opponent=self.scripted_opponent_selector.currentData(),
+                opponent_speed_scale=self.opponent_speed_slider.value() / 100.0,
             )
         except (ValueError, OSError) as exc:
             self.btn_pause.setEnabled(False)
@@ -367,6 +383,9 @@ class PlaygroundDashboard(QWidget):
     def _set_setup_enabled(self, enabled: bool) -> None:
         self.mode_selector.setEnabled(enabled)
         self.scripted_opponent_selector.setEnabled(
+            enabled and self.mode_selector.currentData() == AI_VS_SCRIPTED
+        )
+        self.opponent_speed_slider.setEnabled(
             enabled and self.mode_selector.currentData() == AI_VS_SCRIPTED
         )
         self.model_a_selector.setEnabled(

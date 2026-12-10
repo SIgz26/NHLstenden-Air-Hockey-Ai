@@ -133,6 +133,11 @@ class CollapsibleSection(QFrame):
 class OrionLiveDashboard(QWidget):
     """Live camera dashboard – ondersteunt USB (OpenCV) én GigE (VmbPy)."""
 
+    ROBOT_COMMAND_SCALE_MIN_PERCENT = 0
+    ROBOT_COMMAND_SCALE_MAX_PERCENT = 100
+    ROBOT_COMMAND_SCALE_STEP_PERCENT = 5
+    ROBOT_COMMAND_SCALE_DEFAULT_PERCENT = 25
+
     sac_action_ready = pyqtSignal(float, float)
 
     def __init__(self, on_back_callback=None) -> None:
@@ -422,6 +427,7 @@ class OrionLiveDashboard(QWidget):
                 "Striker Defender",
                 "Corner Opponent",
                 "Experimental",
+                "Modular Opponent",
                 "Muisbesturing (Virtual Twin)",
             ]
         )
@@ -441,7 +447,7 @@ class OrionLiveDashboard(QWidget):
         agent_layout.addLayout(agent_buttons)
 
         self.lbl_sac_model = QLabel("No model loaded")
-        self.lbl_sac_action = QLabel("Target Vx: --    Target Vy: --")
+        self.lbl_sac_action = QLabel("Requested Vx: --    Requested Vy: --")
         self.lbl_sac_status = QLabel("Agent stopped")
         agent_layout.addWidget(self.lbl_sac_model)
         agent_layout.addWidget(self.lbl_sac_action)
@@ -461,6 +467,30 @@ class OrionLiveDashboard(QWidget):
         )
         self.lbl_plc_machine_status.setWordWrap(True)
         agent_layout.addWidget(self.lbl_plc_machine_status)
+
+        self.lbl_robot_command_scale = QLabel(
+            f"Robot command scale: {self.ROBOT_COMMAND_SCALE_DEFAULT_PERCENT}%"
+        )
+        self.robot_command_scale_slider = QSlider(Qt.Horizontal)
+        self.robot_command_scale_slider.setRange(
+            self.ROBOT_COMMAND_SCALE_MIN_PERCENT,
+            self.ROBOT_COMMAND_SCALE_MAX_PERCENT,
+        )
+        self.robot_command_scale_slider.setSingleStep(
+            self.ROBOT_COMMAND_SCALE_STEP_PERCENT
+        )
+        self.robot_command_scale_slider.setPageStep(
+            self.ROBOT_COMMAND_SCALE_STEP_PERCENT
+        )
+        self.robot_command_scale_slider.setValue(
+            self.ROBOT_COMMAND_SCALE_DEFAULT_PERCENT
+        )
+        self.robot_command_scale_slider.valueChanged.connect(
+            self._on_robot_command_scale_changed
+        )
+        agent_layout.addWidget(self.lbl_robot_command_scale)
+        agent_layout.addWidget(self.robot_command_scale_slider)
+
         self.btn_enable_robot_motion = QPushButton("ENABLE ROBOT MOTION")
         self.btn_enable_robot_motion.setCheckable(True)
         self.btn_enable_robot_motion.setEnabled(False)
@@ -880,10 +910,32 @@ class OrionLiveDashboard(QWidget):
                     return
                 bridge = camera.sim_bridge
                 guarded = bridge.guard_plc_velocity_mm_s(vx_mm_s, vy_mm_s)
-                self._latest_action_mm_s = limit_velocity(*guarded)
+                scaled = self._scale_robot_command_mm_s(
+                    *guarded,
+                    scale_percent=self.robot_command_scale_slider.value(),
+                )
+                self._latest_action_mm_s = limit_velocity(*scaled)
                 worker.set_target_velocity(*self._latest_action_mm_s)
 
         return enqueue
+
+    @classmethod
+    def _scale_robot_command_mm_s(
+        cls, vx_mm_s: float, vy_mm_s: float, scale_percent: int | None = None
+    ) -> tuple[float, float]:
+        """Scale the final Cartesian live request once, in PLC mm/s units."""
+        if scale_percent is None:
+            scale_percent = cls.ROBOT_COMMAND_SCALE_DEFAULT_PERCENT
+        if not cls.ROBOT_COMMAND_SCALE_MIN_PERCENT <= scale_percent <= cls.ROBOT_COMMAND_SCALE_MAX_PERCENT:
+            raise ValueError("scale_percent must be between 0 and 100")
+        scale = float(scale_percent) / 100.0
+        return float(vx_mm_s) * scale, float(vy_mm_s) * scale
+
+    def _on_robot_command_scale_changed(self, value: int) -> None:
+        """Update the request scale; motion enable remains a separate action."""
+        if self._robot_motion_enabled:
+            return
+        self.lbl_robot_command_scale.setText(f"Robot command scale: {value}%")
 
     def _motion_enable_conditions_met(self) -> bool:
         worker = self.opcua_worker
@@ -914,6 +966,7 @@ class OrionLiveDashboard(QWidget):
         self.btn_enable_robot_motion.setEnabled(
             ready or self._robot_motion_enabled
         )
+        self.robot_command_scale_slider.setEnabled(not self._robot_motion_enabled)
         self.btn_enable_robot_motion.setText(
             "DISABLE ROBOT MOTION"
             if self._robot_motion_enabled
@@ -943,6 +996,7 @@ class OrionLiveDashboard(QWidget):
                 self.btn_enable_robot_motion.setChecked(False)
                 return
             self._robot_motion_enabled = True
+            self.robot_command_scale_slider.setEnabled(False)
             self._pending_zero_revision = None
             worker.set_motion_enabled(True)
             self.lbl_sac_status.setText(
@@ -951,6 +1005,7 @@ class OrionLiveDashboard(QWidget):
         else:
             was_enabled = self._robot_motion_enabled
             self._robot_motion_enabled = False
+            self.robot_command_scale_slider.setEnabled(True)
             self._pending_zero_revision = None
             zero_queued = False
             if was_enabled and worker is not None and worker.accepting_commands:
@@ -1305,9 +1360,8 @@ class OrionLiveDashboard(QWidget):
 
     def _on_scripted_action(self, vx_mm_s: float, vy_mm_s: float) -> None:
         self.lbl_sac_action.setText(
-            f"Target Vx: {vx_mm_s:+.1f} mm/s    Target Vy: {vy_mm_s:+.1f} mm/s"
+            f"Requested Vx: {vx_mm_s:+.1f} mm/s    Requested Vy: {vy_mm_s:+.1f} mm/s"
         )
-        self._latest_action_mm_s = (vx_mm_s, vy_mm_s)
         if self.digital_twin_window is not None:
             self.digital_twin_window.update_sac_action(
                 vy_mm_s / 1000.0, vx_mm_s / 1000.0
@@ -1566,9 +1620,8 @@ class OrionLiveDashboard(QWidget):
                 action_x, action_y
             )
         self.lbl_sac_action.setText(
-            f"Target Vx: {vx_mm_s:+.1f} mm/s    Target Vy: {vy_mm_s:+.1f} mm/s"
+            f"Requested Vx: {vx_mm_s:+.1f} mm/s    Requested Vy: {vy_mm_s:+.1f} mm/s"
         )
-        self._latest_action_mm_s = (vx_mm_s, vy_mm_s)
         if self.digital_twin_window is not None:
             self.digital_twin_window.update_sac_action(
                 vy_mm_s / 1000.0, vx_mm_s / 1000.0

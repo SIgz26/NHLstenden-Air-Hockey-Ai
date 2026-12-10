@@ -4,6 +4,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np
 from PyQt5.QtWidgets import QApplication
+from ai.air_hockey_env import AirHockeyGymEnv
 
 from core.match_simulator import (
     AI_VS_AI,
@@ -112,6 +113,24 @@ def test_ai_vs_scripted_uses_complex_opponent(monkeypatch):
     simulator.close()
 
 
+def test_opponent_speed_scale_only_changes_scripted_simulation(monkeypatch):
+    class DummyModel:
+        def predict(self, observation, deterministic=True):
+            return np.zeros(2, dtype=np.float32), None
+
+    monkeypatch.setattr("core.match_simulator.load_policy", lambda _path: DummyModel())
+    slow = MatchSimulator(AI_VS_SCRIPTED, model_a_path="left.zip", seed=9, opponent_speed_scale=0.25)
+    assert slow.env.opponent_speed_scale == 0.25
+    assert slow.env.observation_space.shape == (12,)
+    slow.close()
+
+
+def test_opponent_speed_scale_is_bounded():
+    import pytest
+    with pytest.raises(ValueError):
+        AirHockeyGymEnv(opponent_speed_scale=1.01)
+
+
 def test_ai_vs_scripted_can_select_corner_opponent(monkeypatch):
     class DummyModel:
         def predict(self, observation, deterministic=True):
@@ -126,6 +145,24 @@ def test_ai_vs_scripted_can_select_corner_opponent(monkeypatch):
     )
 
     assert simulator.env.opponent.__class__.__name__ == "CornerAwareStrikerOpponent"
+    simulator.close()
+
+
+def test_ai_vs_scripted_can_select_modular_opponent(monkeypatch):
+    class DummyModel:
+        def predict(self, observation, deterministic=True):
+            return np.zeros(2, dtype=np.float32), None
+
+    monkeypatch.setattr("core.match_simulator.load_policy", lambda _path: DummyModel())
+    simulator = MatchSimulator(
+        AI_VS_SCRIPTED,
+        model_a_path="left.zip",
+        seed=9,
+        scripted_opponent="Modular Opponent",
+    )
+
+    assert simulator.env.opponent.__class__.__name__ == "ModularOpponent"
+    simulator.step()
     simulator.close()
 
 
@@ -151,6 +188,11 @@ def test_playground_mode_selection_exposes_only_required_model_controls(monkeypa
     assert not dashboard.model_b_selector.isEnabled()
     assert dashboard.SIM_DT == 0.01
     assert dashboard._simulation_timer.interval() == 4
+    dashboard.mode_selector.setCurrentIndex(0)
+    assert dashboard.opponent_speed_slider.isHidden()
+    dashboard.mode_selector.setCurrentIndex(2)
+    assert not dashboard.opponent_speed_slider.isHidden()
+    assert dashboard.opponent_speed_slider.value() == 100
 
     dashboard.close()
     app.processEvents()

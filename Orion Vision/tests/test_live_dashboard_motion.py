@@ -14,6 +14,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from core.gige_worker import GigECameraWorker
 from core.live_worker import LiveCameraWorker
+from ai.agent_worker import SACAgentWorker
 from ui.live_dashboard import OrionLiveDashboard
 
 
@@ -73,6 +74,12 @@ def test_agent_and_opponent_selector_remains_available_before_tracking(
     assert dashboard.combo_controller.isEnabled()
     dashboard.combo_controller.setCurrentText("Defender")
     assert dashboard.combo_controller.currentText() == "Defender"
+
+
+def test_modular_opponent_is_available_in_live_controller_selector(dashboard) -> None:
+    assert dashboard.combo_controller.findText("Modular Opponent") >= 0
+    dashboard.combo_controller.setCurrentText("Modular Opponent")
+    assert dashboard.combo_controller.currentText() == "Modular Opponent"
 
 
 @pytest.mark.parametrize(("state", "ready"), [(30, True), (40, True), (25, False)])
@@ -144,13 +151,73 @@ def test_action_sink_only_forwards_velocity_when_motion_is_enabled(dashboard) ->
     dashboard.btn_enable_robot_motion.setChecked(True)
     sink(120.0, 340.0)
 
-    worker.set_target_velocity.assert_called_once_with(120.0, 340.0)
+    worker.set_target_velocity.assert_called_once_with(30.0, 85.0)
 
     bridge.has_fresh_puck_detection.return_value = False
     sink(200.0, 100.0)
 
     assert worker.set_target_velocity.call_args_list == [
-        ((120.0, 340.0),),
+        ((30.0, 85.0),),
         ((0.0, 0.0),),
     ]
     assert dashboard.btn_enable_robot_motion.isChecked()
+
+
+@pytest.mark.parametrize("scale_percent", [0, 25, 100])
+def test_robot_command_scale_applies_once_to_ai_and_scripted_cartesian_commands(
+    dashboard, scale_percent: int
+) -> None:
+    worker, _bridge, _camera = _set_ready_devices(dashboard, state=40)
+    dashboard.robot_command_scale_slider.setValue(scale_percent)
+    dashboard.btn_enable_robot_motion.setChecked(True)
+    sink = dashboard._make_action_sink(dashboard._controller_generation)
+
+    ai_command = SACAgentWorker._to_plc_xy_velocity(0.5, -0.25)
+    scripted_command = (120.0, -340.0)
+    sink(*ai_command)
+    sink(*scripted_command)
+
+    scale = scale_percent / 100.0
+    actual_calls = [call.args for call in worker.set_target_velocity.call_args_list]
+    expected_calls = [
+        (ai_command[0] * scale, ai_command[1] * scale),
+        (scripted_command[0] * scale, scripted_command[1] * scale),
+    ]
+    for actual, expected in zip(actual_calls, expected_calls, strict=True):
+        assert actual == pytest.approx(expected)
+    assert dashboard.robot_command_scale_slider.isEnabled() is False
+
+
+def test_robot_command_scale_preserves_signs_and_hbot_limit(dashboard) -> None:
+    worker, _bridge, _camera = _set_ready_devices(dashboard, state=40)
+    dashboard.robot_command_scale_slider.setValue(100)
+    dashboard.btn_enable_robot_motion.setChecked(True)
+    sink = dashboard._make_action_sink(dashboard._controller_generation)
+
+    sink(1500.0, -1500.0)
+
+    vx, vy = worker.set_target_velocity.call_args.args
+    assert vx == pytest.approx(1200.0)
+    assert vy == pytest.approx(-1200.0)
+    assert abs(vx) + abs(vy) == pytest.approx(2400.0)
+
+
+def test_zero_scale_and_motion_disable_keep_zero_commands(dashboard) -> None:
+    worker, _bridge, _camera = _set_ready_devices(dashboard, state=40)
+    dashboard.robot_command_scale_slider.setValue(0)
+    dashboard.btn_enable_robot_motion.setChecked(True)
+    sink = dashboard._make_action_sink(dashboard._controller_generation)
+    sink(500.0, -700.0)
+    assert worker.set_target_velocity.call_args.args == (0.0, 0.0)
+
+    dashboard.btn_enable_robot_motion.setChecked(False)
+    assert worker.set_motion_enabled.call_args_list[-1].args == (False,)
+
+
+def test_opcua_disconnect_disables_motion_and_queues_safe_stop(dashboard) -> None:
+    worker, _bridge, _camera = _set_ready_devices(dashboard, state=40)
+    dashboard.btn_enable_robot_motion.setChecked(True)
+    dashboard._on_opcua_status("Disconnected")
+
+    assert not dashboard._robot_motion_enabled
+    assert worker.set_motion_enabled.call_args_list[-1].args == (False,)
