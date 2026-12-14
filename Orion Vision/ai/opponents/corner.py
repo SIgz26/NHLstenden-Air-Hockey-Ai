@@ -53,9 +53,9 @@ class CornerAwareStrikerOpponent(BaseOpponent):
     AIM_AT_GOAL = True  # False = recht vooruit, True = richten op (-GOAL_X_ABS_M, 0.0)
 
     # --- Werkruimte (meters vanaf de middenlijn = 0.0; eigen achterwand = +0.7358) ---
-    HOME_LENGTH_M = 0.56          # Wachtpositie achterin (geeft aanloopruimte)
-    MIN_LENGTH_M = 0.11           # Voorste grens van de normale werkruimte
-    MAX_LENGTH_M = 0.66           # Achterste grens van de normale werkruimte
+    HOME_LENGTH_M = 0.20          # Wachtpositie achterin (geeft aanloopruimte)
+    MIN_LENGTH_M = 0.12           # Voorste grens van de normale werkruimte
+    MAX_LENGTH_M = 0.68           # Achterste grens van de normale werkruimte
     MAX_WIDTH_M = 0.42            # Zijwaartse grens
     OWN_BACK_WALL_M = 0.7358      # Eigen achterwand in gecentreerde coordinaten
     GOAL_X_ABS_M = 0.97           # Afstand van het midden tot het tegenstandersdoel
@@ -87,7 +87,7 @@ class CornerAwareStrikerOpponent(BaseOpponent):
     ESCAPE_PUSH_M = 0.30          # Follow-through richting de middenlijn
     ESCAPE_SPEED_MPS = MALLET_FORWARD_MAX_SPEED_MPS * 0.7
     STALL_SPEED_MPS = 0.25        # Puck is "stil"
-    STALL_TIME_S = 0.40           # En blijft stil zo lang
+    STALL_TIME_S = 0.20           # En blijft stil zo lang
     LOOKAHEAD_TIME_S = 0.12       # Voorspelt waar de puck zo is
     HOME_TRACK_GAIN = 0.35        # 0.0 = stil in het midden, 0.35 = volgt licht
 

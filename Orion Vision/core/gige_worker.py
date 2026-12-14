@@ -121,8 +121,9 @@ class GigECameraWorker(QThread):
         self._current_frame: np.ndarray | None = None
         self._mutex                                = QMutex()
 
-        self.h_min, self.h_max = 35, 95
-        self.s_min, self.s_max = 20, 255
+        # Default HSV window for the red/orange target #C55F26.
+        self.h_min, self.h_max = 0, 16
+        self.s_min, self.s_max = 154, 218
         self.v_min, self.v_max = 40, 255
         self.min_area  = 40
         self.max_area  = 2500
@@ -140,7 +141,7 @@ class GigECameraWorker(QThread):
         # Fisheye correction: applied before detection so the live feed is
         # corrected immediately when the camera starts streaming.
         self.fisheye_enabled = True
-        self.fisheye_k1 = -0.40
+        self.fisheye_k1 = -0.20
         self.fisheye_k2 = 0.05
         self._fisheye_map1 = None
         self._fisheye_map2 = None

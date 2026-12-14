@@ -15,7 +15,13 @@ from ai.opponents.base_opponent import BaseOpponent
 from ai.opponents.corner import CornerAwareStrikerOpponent
 from ai.opponents.defender import DefenderOpponent
 from ai.opponents.experimentel import ReceiveStrikerOpponent
-from ai.opponents.modular import ModularOpponent
+from ai.opponents.modular import (
+    CornerClearOpponent,
+    DefendOpponent,
+    ModularOpponent,
+    ReceiveOpponent,
+    StrikeOpponent,
+)
 from ai.opponents.striker_defender import SimpleStrikerOpponent
 from core.coordinate_contract import MALLET_RADIUS_M
 from core.opcua_worker import limit_velocity
@@ -32,6 +38,10 @@ OPPONENTS: dict[str, type[BaseOpponent]] = {
     "Corner Opponent": CornerAwareStrikerOpponent,
     "Experimental": ReceiveStrikerOpponent,
     "Modular Opponent": ModularOpponent,
+    "Defend Opponent": DefendOpponent,
+    "Receive Opponent": ReceiveOpponent,
+    "Corner Clear Opponent": CornerClearOpponent,
+    "Strike Opponent": StrikeOpponent,
 }
 
 

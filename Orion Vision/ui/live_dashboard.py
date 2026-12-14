@@ -322,7 +322,7 @@ class OrionLiveDashboard(QWidget):
         vision_options_layout.addWidget(self.fisheye_enabled)
 
         self.fisheye_k1_slider = self._add_numeric_slider(
-            "k1", -1000, 500, -400, 1000, vision_options_layout
+            "k1", -1000, 500, -200, 1000, vision_options_layout
         )
         self.fisheye_k2_slider = self._add_numeric_slider(
             "k2", -300, 300, 50, 1000, vision_options_layout
@@ -428,6 +428,10 @@ class OrionLiveDashboard(QWidget):
                 "Corner Opponent",
                 "Experimental",
                 "Modular Opponent",
+                "Defend Opponent",
+                "Receive Opponent",
+                "Corner Clear Opponent",
+                "Strike Opponent",
                 "Muisbesturing (Virtual Twin)",
             ]
         )
@@ -2090,10 +2094,11 @@ class OrionLiveDashboard(QWidget):
 
         if self.combo_engine.currentText() == "HSV Detection":
             self.engine_settings_layout.addLayout(self._build_color_picker_row())
-            self.slider_h_min, self.lbl_h_min = self._add_slider("Hue Min:", 0, 179, 35, self.engine_settings_layout)
-            self.slider_h_max, self.lbl_h_max = self._add_slider("Hue Max:", 0, 179, 95, self.engine_settings_layout)
-            self.slider_s_min, self.lbl_s_min = self._add_slider("Sat Min:", 0, 255, 20, self.engine_settings_layout)
-            self.slider_s_max, self.lbl_s_max = self._add_slider("Sat Max:", 0, 255, 255, self.engine_settings_layout)
+            # Default HSV window for the red/orange target #C55F26.
+            self.slider_h_min, self.lbl_h_min = self._add_slider("Hue Min:", 0, 179, 0, self.engine_settings_layout)
+            self.slider_h_max, self.lbl_h_max = self._add_slider("Hue Max:", 0, 179, 16, self.engine_settings_layout)
+            self.slider_s_min, self.lbl_s_min = self._add_slider("Sat Min:", 0, 255, 154, self.engine_settings_layout)
+            self.slider_s_max, self.lbl_s_max = self._add_slider("Sat Max:", 0, 255, 218, self.engine_settings_layout)
             self.hsv_slider_map = {
                 "h_min": self.slider_h_min,
                 "h_max": self.slider_h_max,
@@ -2146,7 +2151,7 @@ class OrionLiveDashboard(QWidget):
             if hasattr(self, "fisheye_k1_slider") and self._slider_is_live(self.fisheye_k1_slider):
                 k1 = self.fisheye_k1_slider.value() / 1000.0
             else:
-                k1 = -0.4
+                k1 = -0.2
             if hasattr(self, "fisheye_k2_slider") and self._slider_is_live(self.fisheye_k2_slider):
                 k2 = self.fisheye_k2_slider.value() / 1000.0
             else:

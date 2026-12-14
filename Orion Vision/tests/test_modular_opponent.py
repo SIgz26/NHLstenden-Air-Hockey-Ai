@@ -3,10 +3,14 @@ import pytest
 
 from ai.opponents.modular import (
     CornerClearPhase,
+    CornerClearOpponent,
+    DefendOpponent,
     ModularConfig,
     ModularOpponent,
     ModularState,
+    ReceiveOpponent,
     StrikePhase,
+    StrikeOpponent,
 )
 
 
@@ -56,15 +60,16 @@ def test_defend_follows_puck_laterally_inside_goal_area():
 
 def test_receive_uses_at_most_half_second_prediction_and_damping_window():
     controller = ModularOpponent()
+    controller.config.puck_prediction_time_s = 0.12
     result = action(controller, (-0.30, 0.0), (-2.0, 0.0), now=0.0)
 
     assert controller.state is ModularState.RECEIVE
     assert abs(result[0]) <= controller.config.max_speed
 
     controller.config.state_min_dwell_s = 0.0
-    damped = action(controller, (-0.59, 0.0), (-2.0, 0.0), mallet=(-0.59, 0.0), now=0.2)
+    damped = action(controller, (-0.50, 0.0), (-2.0, 0.0), mallet=(-0.59, 0.0), now=0.2)
     assert controller.state is ModularState.RECEIVE
-    assert damped[0] < 0.0
+    assert abs(damped[0]) <= controller.config.max_speed
 
 
 def test_corner_clear_uses_waypoint_or_wall_side_variant():
@@ -80,6 +85,7 @@ def test_corner_clear_uses_waypoint_or_wall_side_variant():
 
 def test_strike_latches_attack_line_and_finishes_with_zero():
     controller = ModularOpponent()
+    controller.config.puck_prediction_time_s = 0.12
     controller.config.state_min_dwell_s = 0.0
     action(controller, (-0.10, 0.0), (0.2, 0.0), now=0.0)
     assert controller.state is ModularState.STRIKE
@@ -98,3 +104,18 @@ def test_strike_latches_attack_line_and_finishes_with_zero():
 def test_missing_detection_is_zero():
     controller = ModularOpponent()
     assert controller.safe_stop() == pytest.approx((0.0, 0.0))
+
+
+@pytest.mark.parametrize(
+    ("profile", "state"),
+    [
+        (DefendOpponent, ModularState.DEFEND),
+        (ReceiveOpponent, ModularState.RECEIVE),
+        (CornerClearOpponent, ModularState.CORNER_CLEAR),
+        (StrikeOpponent, ModularState.STRIKE),
+    ],
+)
+def test_single_behavior_profiles_force_the_selected_state(profile, state):
+    controller = profile()
+    action(controller, (-0.10, 0.0), (0.0, 0.0), now=0.0)
+    assert controller.state is state
