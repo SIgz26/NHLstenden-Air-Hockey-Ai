@@ -122,8 +122,9 @@ class AirHockeyGymEnv(gym.Env[np.ndarray, np.ndarray]):
     GOAL_WIDTH_M = 0.30
     DT = CONTROL_DT_S
     CONTACT_SLOP_M = 1e-5
+    CORNER_STALL_PENALTY = -0.02
 
-    VALID_OPPONENT_TYPES = ("none", "static", "complex")
+    VALID_OPPONENT_TYPES = ("none", "static", "complex", "attacker")
 
     def __init__(
         self,
@@ -180,6 +181,8 @@ class AirHockeyGymEnv(gym.Env[np.ndarray, np.ndarray]):
             return None
         if opponent_type == "static":
             return StaticOpponent()
+        if opponent_type == "attacker":
+            return AttackerOpponent()
         return ComplexOpponent()
 
     @property
@@ -481,7 +484,7 @@ class AirHockeyGymEnv(gym.Env[np.ndarray, np.ndarray]):
         near_side_wall = abs(float(self._robot_position[1])) > (max_y - 0.05)
         if (near_back_wall or near_side_wall) and np.linalg.norm(self._robot_velocity) < 0.05:
             if previous_robot_puck_distance <= current_robot_puck_distance:
-                reward_components["corner_stall_penalty"] = -0.02
+                reward_components["corner_stall_penalty"] = float(self.CORNER_STALL_PENALTY)
 
         if opponent_contact:
             reward_components["opponent_contact_penalty"] = -reward_profile[
