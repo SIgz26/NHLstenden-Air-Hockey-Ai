@@ -6,8 +6,23 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 from PyQt5.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QColor, QFont, QPaintEvent, QPainter, QPen, QPolygonF
-from PyQt5.QtWidgets import QDialog, QVBoxLayout, QSizePolicy, QWidget
+from PyQt5.QtGui import (
+    QColor,
+    QFont,
+    QPaintEvent,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPolygonF,
+)
+from PyQt5.QtWidgets import (
+    QCheckBox,
+    QDialog,
+    QHBoxLayout,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
 
 from core.coordinate_contract import (
     MALLET_DIAMETER_M as CONTRACT_MALLET_DIAMETER_M,
@@ -39,6 +54,13 @@ class DigitalTwinWidget(QWidget):
     FIELD_WIDTH_MM = TABLE_LENGTH_M * 1000.0
     FIELD_DEPTH_MM = TABLE_WIDTH_M * 1000.0
     FIELD_ASPECT_RATIO = FIELD_WIDTH_MM / FIELD_DEPTH_MM
+    # Attack-zone length along physical Y.
+    ATTACK_FIELD_LENGTH_MM = 650.0
+    # Distance from the robot-side end wall to the attack zone.
+    ATTACK_FIELD_BACK_OFFSET_MM = 100.0
+    # Separate distances from the X− and X+ side walls.
+    ATTACK_FIELD_X_MINUS_OFFSET_MM = 100.0
+    ATTACK_FIELD_X_PLUS_OFFSET_MM = 100.0
     MALLET_DIAMETER_M = CONTRACT_MALLET_DIAMETER_M
     MALLET_RADIUS_M = CONTRACT_MALLET_RADIUS_M
     PUCK_DIAMETER_M = CONTRACT_PUCK_DIAMETER_M
@@ -63,6 +85,11 @@ class DigitalTwinWidget(QWidget):
         self._observation = np.zeros(12, dtype=np.float32)
         self._sac_action: tuple[float, float] | None = None
         self._manual_control_enabled = False
+        self._show_attack_field = False
+        self._show_opponent_field = False
+        self._show_back_wall_zone = False
+        self._show_x_minus_wall_zone = False
+        self._show_x_plus_wall_zone = False
         self._dragging_robot = False
         self._drag_offset = QPointF()
         self._manual_target_point: QPointF | None = None
@@ -110,6 +137,31 @@ class DigitalTwinWidget(QWidget):
         self._manual_target_point = None
         self.setMouseTracking(enabled)
         self.setCursor(Qt.OpenHandCursor if enabled else Qt.ArrowCursor)
+        self.update()
+
+    def set_field_overlay_visibility(
+        self, attack_field: bool | None = None, opponent_field: bool | None = None
+    ) -> None:
+        """Show or hide the two table-half overlays independently."""
+        if attack_field is not None:
+            self._show_attack_field = bool(attack_field)
+        if opponent_field is not None:
+            self._show_opponent_field = bool(opponent_field)
+        self.update()
+
+    def set_wall_zone_visibility(
+        self,
+        back_wall: bool | None = None,
+        x_minus_wall: bool | None = None,
+        x_plus_wall: bool | None = None,
+    ) -> None:
+        """Show or hide the back and side-wall zones independently."""
+        if back_wall is not None:
+            self._show_back_wall_zone = bool(back_wall)
+        if x_minus_wall is not None:
+            self._show_x_minus_wall_zone = bool(x_minus_wall)
+        if x_plus_wall is not None:
+            self._show_x_plus_wall_zone = bool(x_plus_wall)
         self.update()
 
     def _table_target_from_point(
@@ -411,6 +463,125 @@ class DigitalTwinWidget(QWidget):
         painter.setBrush(QColor("#172721"))
         painter.drawRoundedRect(field, 10.0, 10.0)
 
+        if (
+            self._show_attack_field
+            or self._show_opponent_field
+            or self._show_back_wall_zone
+            or self._show_x_minus_wall_zone
+            or self._show_x_plus_wall_zone
+        ):
+            attack_width = (
+                field.width() * self.ATTACK_FIELD_LENGTH_MM / self.FIELD_WIDTH_MM
+            )
+            back_offset = (
+                field.width()
+                * self.ATTACK_FIELD_BACK_OFFSET_MM
+                / self.FIELD_WIDTH_MM
+            )
+            x_minus_offset = (
+                field.height()
+                * self.ATTACK_FIELD_X_MINUS_OFFSET_MM
+                / self.FIELD_DEPTH_MM
+            )
+            x_plus_offset = (
+                field.height()
+                * self.ATTACK_FIELD_X_PLUS_OFFSET_MM
+                / self.FIELD_DEPTH_MM
+            )
+            center_line_x = field.center().x()
+            attack_left = min(field.left() + back_offset, center_line_x)
+            attack_right = min(attack_left + attack_width, center_line_x)
+            attack_rect = QRectF(
+                attack_left,
+                field.top(),
+                attack_right - attack_left,
+                field.height(),
+            )
+            defense_rect = QRectF(
+                center_line_x, field.top(), field.width() / 2.0, field.height()
+            )
+            back_wall_rect = QRectF(
+                field.left(), field.top(), back_offset, field.height()
+            )
+            x_minus_wall_rect = QRectF(
+                field.left(),
+                field.top(),
+                center_line_x - field.left(),
+                x_minus_offset,
+            )
+            x_plus_wall_rect = QRectF(
+                field.left(),
+                field.bottom() - x_plus_offset,
+                center_line_x - field.left(),
+                x_plus_offset,
+            )
+            rounded_clip = QPainterPath()
+            rounded_clip.addRoundedRect(field, 10.0, 10.0)
+            painter.save()
+            painter.setClipPath(rounded_clip)
+            if self._show_opponent_field:
+                painter.fillRect(defense_rect, QColor(77, 156, 217, 38))
+            if self._show_attack_field:
+                painter.fillRect(attack_rect, QColor(56, 189, 138, 42))
+            if self._show_back_wall_zone:
+                painter.fillRect(back_wall_rect, QColor(245, 180, 75, 92))
+            if self._show_x_minus_wall_zone:
+                painter.fillRect(x_minus_wall_rect, QColor(232, 106, 92, 82))
+            if self._show_x_plus_wall_zone:
+                painter.fillRect(x_plus_wall_rect, QColor(162, 124, 224, 82))
+            painter.restore()
+            painter.setPen(QPen(QColor("#8ab6a6"), 2.0))
+            painter.setBrush(Qt.NoBrush)
+            painter.drawRoundedRect(field, 10.0, 10.0)
+
+            painter.save()
+            painter.setFont(QFont(self.font().family(), 10, QFont.DemiBold))
+            if self._show_attack_field:
+                painter.setPen(QColor("#82e0b3"))
+                painter.drawText(
+                    QRectF(
+                        attack_rect.left() + 8.0,
+                        attack_rect.top() + attack_rect.height() * 0.20,
+                        max(0.0, attack_rect.width() - 16.0),
+                        24.0,
+                    ),
+                    Qt.AlignCenter,
+                    "AANVALSVELD",
+                )
+            if self._show_opponent_field:
+                painter.setPen(QColor("#9ac9f0"))
+                painter.drawText(
+                    QRectF(
+                        field.center().x() + 8.0,
+                        field.top() + field.height() * 0.20,
+                        field.width() / 2.0 - 16.0,
+                        24.0,
+                    ),
+                    Qt.AlignCenter,
+                    "VERDEDIGINGSVELD",
+                )
+            painter.setFont(QFont(self.font().family(), 8, QFont.DemiBold))
+            if self._show_back_wall_zone:
+                painter.setPen(QColor("#ffe0a6"))
+                painter.save()
+                painter.translate(back_wall_rect.center())
+                painter.rotate(-90.0)
+                vertical_back_label = QRectF(
+                    -back_wall_rect.height() / 2.0,
+                    -back_wall_rect.width() / 2.0,
+                    back_wall_rect.height(),
+                    back_wall_rect.width(),
+                )
+                painter.drawText(vertical_back_label, Qt.AlignCenter, "ACHTERWAND")
+                painter.restore()
+            if self._show_x_minus_wall_zone:
+                painter.setPen(QColor("#ffd0c9"))
+                painter.drawText(x_minus_wall_rect, Qt.AlignCenter, "ZIJWAND X−")
+            if self._show_x_plus_wall_zone:
+                painter.setPen(QColor("#e5d7ff"))
+                painter.drawText(x_plus_wall_rect, Qt.AlignCenter, "ZIJWAND X+")
+            painter.restore()
+
         center_x = field.center().x()
         painter.setPen(QPen(QColor("#527466"), 1.2))
         painter.drawLine(QPointF(center_x, field.top()), QPointF(center_x, field.bottom()))
@@ -700,10 +871,33 @@ class DigitalTwinWindow(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Orion Vision | Air Hockey Digital Twin")
         self.resize(960, 540)
+        self.setMinimumSize(720, 420)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.twin_widget = DigitalTwinWidget(sim_bridge, parent=self)
+        controls = QHBoxLayout()
+        controls.setContentsMargins(12, 8, 12, 4)
+        self.field_overlays_toggle = QCheckBox("Toon alle veldvakken")
+        self.field_overlays_toggle.setChecked(True)
+        self.field_overlays_toggle.toggled.connect(
+            self._set_all_field_overlays_visible
+        )
+        controls.addWidget(self.field_overlays_toggle)
+        controls.addStretch(1)
+        layout.addLayout(controls)
+        self._set_all_field_overlays_visible(True)
         layout.addWidget(self.twin_widget)
+
+    def _set_all_field_overlays_visible(self, visible: bool) -> None:
+        """Toggle attack, defense, and all three wall zones together."""
+        self.twin_widget.set_field_overlay_visibility(
+            attack_field=visible, opponent_field=visible
+        )
+        self.twin_widget.set_wall_zone_visibility(
+            back_wall=visible,
+            x_minus_wall=visible,
+            x_plus_wall=visible,
+        )
 
     def update_bridge(self, sim_bridge: SimBridge | None) -> None:
         """Set the live worker bridge shown in this window."""
