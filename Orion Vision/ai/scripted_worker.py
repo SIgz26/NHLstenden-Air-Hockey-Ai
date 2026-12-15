@@ -51,7 +51,7 @@ class ScriptedOpponentWorker(QThread):
     """Run a scripted opponent against the newest calibrated live observation."""
 
     action_updated = pyqtSignal(float, float)
-    state_updated = pyqtSignal(str, str, object, float)
+    state_updated = pyqtSignal(str, str, str, object, float, str)
     error_occurred = pyqtSignal(str)
 
     def __init__(
@@ -83,7 +83,9 @@ class ScriptedOpponentWorker(QThread):
         self._period_ns = int(1_000_000_000 / frequency_hz)
         self._stop_requested = threading.Event()
         self._has_live_state = False
-        self._last_state_signature: tuple[str, str, tuple[str, ...]] | None = None
+        self._last_live_detection_ns: int | None = None
+        self._last_state_payload: tuple[str, str, tuple[str, ...], float] | None = None
+        self._last_state_signature: tuple[str, str, str, tuple[str, ...], str] | None = None
         self._last_state_emit_ns = 0
 
     def stop(self) -> None:
@@ -132,6 +134,7 @@ class ScriptedOpponentWorker(QThread):
         if physical_state is None:
             return 0.0, 0.0
         self._has_live_state = True
+        self._last_live_detection_ns = time.perf_counter_ns()
         puck_pos_m, puck_vel_mps, mallet_pos_m = physical_state
         field_length_mm = SimBridge.PHYSICAL_TABLE_LENGTH_MM
         field_width_mm = SimBridge.PHYSICAL_TABLE_WIDTH_MM
@@ -156,11 +159,8 @@ class ScriptedOpponentWorker(QThread):
         return limit_velocity(vx_mm_s, vy_mm_s)
 
     def _emit_state_status(self) -> None:
-        if not self._has_live_state:
-            state_name = "Wachten op live puckdata"
-            zones: tuple[str, ...] = ()
-            dwell_time_s = 0.0
-        else:
+        now_ns = time.perf_counter_ns()
+        if self._has_live_state:
             state = getattr(self.opponent, "state_name", None)
             if state is None:
                 state = getattr(self.opponent, "state", None)
@@ -169,15 +169,51 @@ class ScriptedOpponentWorker(QThread):
             state_name = getattr(state, "name", str(state))
             zones = tuple(getattr(self.opponent, "active_zones", ()))
             dwell_time_s = float(getattr(self.opponent, "dwell_time_s", 0.0))
+            script_name = getattr(
+                self.opponent,
+                "active_script_name",
+                type(self.opponent).__name__,
+            )
+            self._last_state_payload = (
+                state_name,
+                str(script_name),
+                zones,
+                dwell_time_s,
+            )
+        elif self._last_state_payload is not None:
+            state_name, script_name, zones, dwell_time_s = self._last_state_payload
+        else:
+            state_name = "Wachten op live puckdata"
+            script_name = type(self.opponent).__name__
+            zones = ()
+            dwell_time_s = 0.0
 
-        signature = (self.opponent_name, state_name, zones)
-        now_ns = time.perf_counter_ns()
+        if self._has_live_state or self._last_live_detection_ns is None:
+            detection_status = "Puck gedetecteerd" if self._has_live_state else "Wachten op puckdetectie"
+        elif now_ns - self._last_live_detection_ns < 500_000_000:
+            # Brief detector gaps should not make the state badge flicker.
+            detection_status = "Puck gedetecteerd"
+        else:
+            detection_status = "Puck niet zichtbaar; laatste state vastgehouden"
+
+        signature = (
+            self.opponent_name,
+            state_name,
+            script_name,
+            zones,
+            detection_status,
+        )
         if (
             signature != self._last_state_signature
             or now_ns - self._last_state_emit_ns >= 100_000_000
         ):
             self.state_updated.emit(
-                self.opponent_name, state_name, zones, dwell_time_s
+                self.opponent_name,
+                state_name,
+                script_name,
+                zones,
+                dwell_time_s,
+                detection_status,
             )
             self._last_state_signature = signature
             self._last_state_emit_ns = now_ns

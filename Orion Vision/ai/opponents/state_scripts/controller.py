@@ -43,6 +43,7 @@ class StateScriptOpponent(BaseOpponent):
         self._incoming_threat = False
         self._incoming_clear_time_s = 0.0
         self._is_shooting = False
+        self.active_script_name = "—"
 
     def reset(self) -> None:
         self.state_name = "STATE_WAIT"
@@ -52,6 +53,7 @@ class StateScriptOpponent(BaseOpponent):
         self._incoming_threat = False
         self._incoming_clear_time_s = 0.0
         self._is_shooting = False
+        self.active_script_name = "—"
 
     def get_action(self, puck_pos: np.ndarray, puck_vel: np.ndarray, opponent_pos: np.ndarray,
                    field_length: float, field_width: float, mallet_radius: float) -> np.ndarray:
@@ -120,7 +122,9 @@ class StateScriptOpponent(BaseOpponent):
     def _run(self, state: str, puck: np.ndarray, velocity: np.ndarray, mallet: np.ndarray,
              field_length: float, field_width: float, mallet_radius: float) -> np.ndarray:
         self.state_name = state
-        return self.scripts[state].get_action(
+        script = self.scripts[state]
+        self.active_script_name = type(script).__name__
+        return script.get_action(
             puck, velocity, mallet, field_length, field_width, mallet_radius
         )
 

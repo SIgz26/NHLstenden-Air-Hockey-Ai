@@ -314,15 +314,6 @@ class OrionLiveDashboard(QWidget):
         self.combo_view.currentIndexChanged.connect(self._change_view_mode)
         vision_options_layout.addWidget(self.combo_view)
 
-        vision_options_layout.addWidget(QLabel("Active opponent / state"))
-        self.lbl_opponent_state = QLabel("Opponent: None\nState: —")
-        self.lbl_opponent_state.setWordWrap(True)
-        self.lbl_opponent_state.setStyleSheet(
-            "QLabel { color: #b7e477; padding: 5px; background: #101715; "
-            "border: 1px solid #32443b; border-radius: 4px; }"
-        )
-        vision_options_layout.addWidget(self.lbl_opponent_state)
-
         # Fisheye correction
         vision_options_layout.addWidget(QLabel("Fisheye correction"))
         self.fisheye_enabled = QCheckBox("Apply correction")
@@ -345,6 +336,13 @@ class OrionLiveDashboard(QWidget):
         layout.addWidget(CollapsibleSection("VIEW & FILTER OPTIONS", vision_options))
 
         layout.addWidget(self.status_label)
+        self.lbl_opponent_state = QLabel("Opponent: None  |  State: —  |  Script: —")
+        self.lbl_opponent_state.setWordWrap(True)
+        self.lbl_opponent_state.setStyleSheet(
+            "QLabel { color: #b7e477; padding: 5px; background: #101715; "
+            "border: 1px solid #32443b; border-radius: 4px; }"
+        )
+        layout.addWidget(self.lbl_opponent_state)
 
         self.engine_setting_controls = {}
         self.hsv_slider_map = {}
@@ -831,6 +829,7 @@ class OrionLiveDashboard(QWidget):
         self._show_opponent_state(
             controller_name,
             "Inactief" if controller_name == "None (Idle)" else "Geselecteerd",
+            controller_name if controller_name != "None (Idle)" else "—",
         )
         self._stop_active_controller()
         if controller_name != "None (Idle)":
@@ -840,29 +839,46 @@ class OrionLiveDashboard(QWidget):
         self,
         opponent_name: str,
         state_name: str,
+        active_script_name: str = "—",
         zones: tuple[str, ...] = (),
         dwell_time_s: float = 0.0,
+        detection_status: str = "",
     ) -> None:
         if opponent_name == "None (Idle)":
-            self.lbl_opponent_state.setText("Opponent: None\nState: —")
+            self.lbl_opponent_state.setText(
+                "Opponent: None  |  State: —  |  Script: —"
+            )
             return
-        lines = [f"Opponent: {opponent_name}", f"State: {state_name}"]
+        lines = [
+            f"Opponent: {opponent_name}",
+            f"State: {state_name}",
+            f"Script: {active_script_name}",
+        ]
         if zones:
             lines.append(f"Zones: {' / '.join(zones)}")
             lines.append(f"Time in zone: {dwell_time_s:.2f} s")
+        if detection_status:
+            lines.append(detection_status)
         self.lbl_opponent_state.setText("\n".join(lines))
 
     def _on_scripted_state_updated(
         self,
         opponent_name: str,
         state_name: str,
+        active_script_name: str,
         zones: object,
         dwell_time_s: float,
+        detection_status: str,
     ) -> None:
         if self.sender() is not self.scripted_worker:
             return
         self._show_opponent_state(
-            opponent_name, state_name, tuple(zones), dwell_time_s
+            opponent_name,
+            state_name,
+            active_script_name,
+            tuple(zones),
+            dwell_time_s,
+            detection_status,
         )
 
     def _start_selected_controller(self) -> None:
@@ -909,7 +925,9 @@ class OrionLiveDashboard(QWidget):
                 )
                 return
             self._start_sac_agent()
-            self._show_opponent_state(controller_name, "Policy actief")
+            self._show_opponent_state(
+                controller_name, "Policy actief", "SAC policy"
+            )
             return
         try:
             worker = ScriptedOpponentWorker(
@@ -1430,7 +1448,7 @@ class OrionLiveDashboard(QWidget):
         if self.combo_controller.currentText() != "None (Idle)":
             self.lbl_sac_status.setText("Controller stopped")
             self._show_opponent_state(
-                self.combo_controller.currentText(), "Gestopt"
+                self.combo_controller.currentText(), "Gestopt", "—"
             )
 
     def _toggle_opcua_connection(self, connect: bool) -> None:

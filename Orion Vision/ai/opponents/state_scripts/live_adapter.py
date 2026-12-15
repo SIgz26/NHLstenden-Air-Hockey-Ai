@@ -26,6 +26,10 @@ class LiveStateScriptOpponent(BaseOpponent):
     def dwell_time_s(self) -> float:
         return self.controller.dwell_time_s
 
+    @property
+    def active_script_name(self) -> str:
+        return self.controller.active_script_name
+
     def reset(self) -> None:
         self.controller.reset()
 
