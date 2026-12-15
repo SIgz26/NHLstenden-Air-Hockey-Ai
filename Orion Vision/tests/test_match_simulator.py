@@ -166,33 +166,51 @@ def test_ai_vs_scripted_can_select_modular_opponent(monkeypatch):
     simulator.close()
 
 
-def test_playground_mode_selection_exposes_only_required_model_controls(monkeypatch, tmp_path):
+def test_playground_exposes_independent_controller_selectors(monkeypatch, tmp_path):
     app = QApplication.instance() or QApplication([])
     model_file = tmp_path / "demo.zip"
     model_file.write_bytes(b"test")
     monkeypatch.setattr("ui.playground_dashboard.MODEL_ROOT", tmp_path)
     dashboard = PlaygroundDashboard()
 
-    assert dashboard.mode_selector.count() == 3
+    expected_controllers = {
+        "mouse",
+        "sac",
+        "simple_striker",
+        "complex",
+        "state_script",
+    }
+    assert {
+        dashboard.left_controller_selector.itemData(index)
+        for index in range(dashboard.left_controller_selector.count())
+    } == expected_controllers
+    assert {
+        dashboard.right_controller_selector.itemData(index)
+        for index in range(dashboard.right_controller_selector.count())
+    } == expected_controllers
     assert dashboard.model_a_selector.count() == 1
     assert dashboard.model_a_selector.currentData() == str(model_file)
 
-    dashboard.mode_selector.setCurrentIndex(0)
     assert not dashboard.model_a_selector.isEnabled()
-    assert dashboard.model_b_selector.isEnabled()
-    dashboard.mode_selector.setCurrentIndex(1)
-    assert dashboard.model_a_selector.isEnabled()
-    assert dashboard.model_b_selector.isEnabled()
-    dashboard.mode_selector.setCurrentIndex(2)
+    assert not dashboard.model_b_selector.isEnabled()
+    dashboard.left_controller_selector.setCurrentIndex(
+        dashboard.left_controller_selector.findData("sac")
+    )
     assert dashboard.model_a_selector.isEnabled()
     assert not dashboard.model_b_selector.isEnabled()
+    dashboard.right_controller_selector.setCurrentIndex(
+        dashboard.right_controller_selector.findData("sac")
+    )
+    assert dashboard.model_b_selector.isEnabled()
+    assert dashboard.field_overlays_toggle.isChecked()
+
+    dashboard.left_controller_selector.setCurrentIndex(
+        dashboard.left_controller_selector.findData("mouse")
+    )
+    assert not dashboard.model_a_selector.isEnabled()
+    assert dashboard.model_b_selector.isEnabled()
     assert dashboard.SIM_DT == 0.01
     assert dashboard._simulation_timer.interval() == 4
-    dashboard.mode_selector.setCurrentIndex(0)
-    assert dashboard.opponent_speed_slider.isHidden()
-    dashboard.mode_selector.setCurrentIndex(2)
-    assert not dashboard.opponent_speed_slider.isHidden()
-    assert dashboard.opponent_speed_slider.value() == 100
 
     dashboard.close()
     app.processEvents()
@@ -219,7 +237,7 @@ def test_playground_locks_setup_during_match_and_cleans_up_on_back(monkeypatch):
     dashboard.start_match()
 
     active_simulator = dashboard.simulator
-    assert not dashboard.mode_selector.isEnabled()
+    assert not dashboard.left_controller_selector.isEnabled()
     assert not dashboard.model_b_selector.isEnabled()
     assert dashboard._simulation_timer.isActive()
 
@@ -227,10 +245,50 @@ def test_playground_locks_setup_during_match_and_cleans_up_on_back(monkeypatch):
 
     assert active_simulator.closed
     assert dashboard.simulator is None
-    assert dashboard.mode_selector.isEnabled()
+    assert dashboard.left_controller_selector.isEnabled()
     assert back_calls == [True]
     dashboard.close()
     app.processEvents()
+
+
+def test_playground_right_sac_receives_mirrored_state_and_action(monkeypatch):
+    class DummyModel:
+        def __init__(self, action):
+            self.action = np.asarray(action, dtype=np.float32)
+            self.observations = []
+
+        def predict(self, observation, deterministic=True):
+            self.observations.append(np.asarray(observation).copy())
+            return self.action, None
+
+    left_model = DummyModel([0.0, 0.0])
+    right_model = DummyModel([0.4, -0.5])
+    models = iter((left_model, right_model))
+    monkeypatch.setattr("core.match_simulator.load_policy", lambda _path: next(models))
+    simulator = MatchSimulator(
+        AI_VS_AI,
+        model_a_path="left.zip",
+        model_b_path="right.zip",
+        left_controller="sac",
+        right_controller="sac",
+        seed=5,
+    )
+    right_actions = []
+    advance_opponent = simulator._advance_playground_opponent
+    simulator._advance_playground_opponent = lambda action: (
+        right_actions.append(action.copy()),
+        advance_opponent(action),
+    )
+
+    simulator.step()
+
+    np.testing.assert_array_equal(
+        right_model.observations[0],
+        mirror_observation_for_right_player(left_model.observations[0]),
+    )
+    np.testing.assert_allclose(right_actions[0], [0.4, 0.5])
+    assert simulator.state_monitor.active_zones
+    simulator.close()
 
 
 def test_main_window_opens_playground_module():

@@ -6,9 +6,10 @@ import time
 from pathlib import Path
 
 import numpy as np
-from PyQt5.QtCore import QElapsedTimer, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QColor, QPainter, QPen
+from PyQt5.QtCore import QElapsedTimer, QRectF, Qt, QTimer, pyqtSignal
+from PyQt5.QtGui import QColor, QFont, QPainter, QPen
 from PyQt5.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QFileDialog,
     QFrame,
@@ -18,26 +19,26 @@ from PyQt5.QtWidgets import (
     QPushButton,
     QVBoxLayout,
     QWidget,
-    QSlider,
 )
 
 from ai.air_hockey_env import AirHockeyGymEnv
 from core.match_simulator import (
     AI_VS_AI,
-    AI_VS_SCRIPTED,
-    HUMAN_VS_AI,
-    MATCH_MODES,
+    PLAYGROUND_CONTROLLERS,
     MatchSimulator,
     mouse_position_to_world,
 )
+from core.state_script_controller import StateScriptController
 from ui.widgets.digital_twin_widget import DigitalTwinWidget
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 MODEL_ROOT = PROJECT_ROOT / "models"
-MODE_LABELS = {
-    HUMAN_VS_AI: "Human vs AI",
-    AI_VS_AI: "AI vs AI",
-    AI_VS_SCRIPTED: "AI vs Scripted Opponent",
+CONTROLLER_LABELS = {
+    "mouse": "Muis",
+    "sac": "SAC-model",
+    "simple_striker": "SimpleStrikerOpponent",
+    "complex": "ComplexOpponent",
+    "state_script": "StateScriptController",
 }
 
 
@@ -50,17 +51,37 @@ class MatchFieldWidget(DigitalTwinWidget):
         super().__init__(refresh_hz=30.0, parent=parent)
         self.setMouseTracking(True)
         self._control_enabled = False
+        self._right_control_enabled = False
         self._mouse_target: tuple[float, float] | None = None
+        self._show_state_zones = True
+        self.state_name = "STATE_WAIT"
+        self.active_zones: tuple[str, ...] = ()
+        self.dwell_time_s = 0.0
         self.setCursor(Qt.CrossCursor)
 
-    def set_control_enabled(self, enabled: bool) -> None:
+    def set_control_enabled(
+        self, enabled: bool, right_enabled: bool = False
+    ) -> None:
         self._control_enabled = bool(enabled)
+        self._right_control_enabled = bool(right_enabled)
         self._mouse_target = None
-        self.setCursor(Qt.CrossCursor if enabled else Qt.ArrowCursor)
+        self.setCursor(
+            Qt.CrossCursor if enabled or right_enabled else Qt.ArrowCursor
+        )
+        self.update()
+
+    def set_zone_overlay_visible(self, visible: bool) -> None:
+        self._show_state_zones = bool(visible)
+        self.update()
+
+    def set_state_monitor(self, monitor: StateScriptController) -> None:
+        self.state_name = monitor.state_name
+        self.active_zones = monitor.active_zones
+        self.dwell_time_s = monitor.dwell_time_s
         self.update()
 
     def mouseMoveEvent(self, event) -> None:
-        if self._control_enabled:
+        if self._control_enabled or self._right_control_enabled:
             field = self._field_rect()
             target = mouse_position_to_world(
                 event.pos().x(),
@@ -77,20 +98,108 @@ class MatchFieldWidget(DigitalTwinWidget):
 
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
-        if not self._control_enabled or self._mouse_target is None:
-            return
         field = self._field_rect()
-        normalized_x = 2.0 * self._mouse_target[0] / AirHockeyGymEnv.FIELD_LENGTH_M
-        normalized_y = 2.0 * self._mouse_target[1] / AirHockeyGymEnv.FIELD_WIDTH_M
-        point = self._field_point(field, normalized_x, normalized_y)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
-        painter.setPen(QPen(QColor("#9be564"), 2.0, Qt.DashLine))
-        painter.setBrush(Qt.NoBrush)
-        mallet_radius = self._robot_marker_radius(field)
-        painter.drawEllipse(point, mallet_radius, mallet_radius)
+        self._draw_state_badge(painter, field)
+        if (
+            (self._control_enabled or self._right_control_enabled)
+            and self._mouse_target is not None
+        ):
+            target = self._mouse_target
+            normalized_x = 2.0 * target[0] / AirHockeyGymEnv.FIELD_LENGTH_M
+            normalized_y = 2.0 * target[1] / AirHockeyGymEnv.FIELD_WIDTH_M
+            point = self._field_point(field, normalized_x, normalized_y)
+            painter.setPen(QPen(QColor("#9be564"), 2.0, Qt.DashLine))
+            painter.setBrush(Qt.NoBrush)
+            mallet_radius = self._robot_marker_radius(field)
+            painter.drawEllipse(point, mallet_radius, mallet_radius)
         painter.end()
 
+    def _paint_custom_field_overlay(self, painter: QPainter, field: QRectF) -> None:
+        if self._show_state_zones:
+            self._draw_state_zones(painter, field)
+
+    def _draw_state_zones(self, painter: QPainter, field: QRectF) -> None:
+        half_length = AirHockeyGymEnv.FIELD_LENGTH_M / 2.0
+        half_width = AirHockeyGymEnv.FIELD_WIDTH_M / 2.0
+        scale = 1000.0
+        back_depth = StateScriptController.BACK_WALL_DEPTH_MM / scale
+        attack_start = (
+            -half_length
+            + StateScriptController.ATTACK_FIELD_BACK_OFFSET_MM / scale
+        )
+        attack_end = (
+            attack_start + StateScriptController.ATTACK_FIELD_LENGTH_MM / scale
+        )
+        x_minus_depth = StateScriptController.X_MINUS_WALL_DEPTH_MM / scale
+        x_plus_depth = StateScriptController.X_PLUS_WALL_DEPTH_MM / scale
+
+        def zone_rect(length_start: float, length_end: float, width_start: float, width_end: float):
+            first = self._field_point(
+                field, length_start / half_length, -width_start / half_width
+            )
+            second = self._field_point(
+                field, length_end / half_length, -width_end / half_width
+            )
+            return QRectF(first, second).normalized()
+
+        zones = (
+            ("ACHTERWAND", zone_rect(-half_length, -half_length + back_depth, -half_width, half_width), QColor(245, 180, 75, 92), "#ffe0a6"),
+            ("AANVALSVELD", zone_rect(attack_start, attack_end, -half_width, half_width), QColor(56, 189, 138, 48), "#82e0b3"),
+            ("HOLD_LINE", zone_rect(attack_end, 0.0, -half_width, half_width), QColor(232, 198, 83, 34), "#f2db8a"),
+            ("ZIJWAND X−", zone_rect(-half_length, 0.0, -half_width, -half_width + x_minus_depth), QColor(232, 106, 92, 82), "#ffd0c9"),
+            ("ZIJWAND X+", zone_rect(-half_length, 0.0, half_width - x_plus_depth, half_width), QColor(162, 124, 224, 82), "#e5d7ff"),
+            ("VERDEDIGINGSVELD", zone_rect(0.0, half_length, -half_width, half_width), QColor(77, 156, 217, 38), "#9ac9f0"),
+        )
+        painter.save()
+        painter.setClipRect(field)
+        painter.setFont(QFont(self.font().family(), 8, QFont.DemiBold))
+        for label, rect, fill, text_color in zones:
+            painter.fillRect(rect, fill)
+            painter.setPen(QColor(text_color))
+            label_rect = rect.adjusted(2.0, 2.0, -2.0, -2.0)
+            if label == "ACHTERWAND":
+                painter.save()
+                painter.translate(rect.center())
+                painter.rotate(-90.0)
+                painter.drawText(
+                    QRectF(-rect.height() / 2.0, -rect.width() / 2.0, rect.height(), rect.width()),
+                    Qt.AlignCenter,
+                    label,
+                )
+                painter.restore()
+            else:
+                painter.drawText(label_rect, Qt.AlignCenter, label)
+        painter.restore()
+
+    def _draw_state_badge(self, painter: QPainter, field: QRectF) -> None:
+        badge = QRectF(
+            field.center().x() - field.width() * 0.44,
+            field.top() + 18.0,
+            field.width() * 0.88,
+            48.0,
+        )
+        zone_text = " / ".join(self.active_zones) if self.active_zones else "GEEN VELD"
+        painter.save()
+        painter.setPen(QPen(QColor("#b7e477"), 1.0))
+        painter.setBrush(QColor(13, 22, 18, 225))
+        painter.drawRoundedRect(badge, 8.0, 8.0)
+        painter.setPen(QColor("#eaf5dd"))
+        painter.setFont(QFont(self.font().family(), 10, QFont.Bold))
+        painter.drawText(
+            QRectF(badge.left() + 8.0, badge.top() + 4.0, badge.width() - 16.0, 20.0),
+            Qt.AlignCenter,
+            self.state_name,
+        )
+        painter.setFont(QFont(self.font().family(), 8, QFont.DemiBold))
+        painter.setPen(QColor("#b7e477"))
+        painter.drawText(
+            QRectF(badge.left() + 8.0, badge.top() + 24.0, badge.width() - 16.0, 18.0),
+            Qt.AlignCenter,
+            f"{zone_text}  |  {self.dwell_time_s:.2f} s",
+        )
+        painter.restore()
 
 class PlaygroundDashboard(QWidget):
     """Configure and run a local 100 Hz match simulation."""
@@ -150,43 +259,30 @@ class PlaygroundDashboard(QWidget):
         setup.setSpacing(9)
         setup.addWidget(self._section_title("MATCH SETUP"))
 
-        self.mode_selector = QComboBox()
-        for mode in MATCH_MODES:
-            self.mode_selector.addItem(MODE_LABELS[mode], mode)
-        self.mode_selector.currentIndexChanged.connect(self._on_mode_changed)
-        setup.addWidget(QLabel("Mode"))
-        setup.addWidget(self.mode_selector)
-
-        self.scripted_opponent_selector = QComboBox()
-        self.scripted_opponent_selector.addItem("Complex Opponent", "Complex Opponent")
-        self.scripted_opponent_selector.addItem("Basic Hit", "Basic Hit")
-        self.scripted_opponent_selector.addItem("Experimental", "Experimental")
-        self.scripted_opponent_selector.addItem("Corner Opponent", "Corner Opponent")
-        self.scripted_opponent_selector.addItem("Modular Opponent", "Modular Opponent")
-        self.scripted_opponent_label = QLabel("Scripted opponent")
-        setup.addWidget(self.scripted_opponent_label)
-        setup.addWidget(self.scripted_opponent_selector)
-
-        self.opponent_speed_label = QLabel("Opponent speed: 100%")
-        self.opponent_speed_slider = QSlider(Qt.Horizontal)
-        self.opponent_speed_slider.setRange(0, 100)
-        self.opponent_speed_slider.setValue(100)
-        self.opponent_speed_slider.valueChanged.connect(
-            lambda value: self.opponent_speed_label.setText(f"Opponent speed: {value}%")
+        self.left_controller_selector = QComboBox()
+        self.right_controller_selector = QComboBox()
+        for selector in (self.left_controller_selector, self.right_controller_selector):
+            for controller in PLAYGROUND_CONTROLLERS:
+                selector.addItem(CONTROLLER_LABELS[controller], controller)
+            selector.currentIndexChanged.connect(self._on_controller_changed)
+        self.right_controller_selector.setCurrentIndex(
+            self.right_controller_selector.findData("complex")
         )
-        setup.addWidget(self.opponent_speed_label)
-        setup.addWidget(self.opponent_speed_slider)
+        setup.addWidget(QLabel("Links (eigen kant)"))
+        setup.addWidget(self.left_controller_selector)
+        setup.addWidget(QLabel("Rechts (tegenstander)"))
+        setup.addWidget(self.right_controller_selector)
 
         self.model_a_selector = QComboBox()
         self.model_b_selector = QComboBox()
         self._refresh_model_lists()
-        setup.addWidget(QLabel("Model A / Left"))
+        setup.addWidget(QLabel("SAC-model links"))
         setup.addWidget(self.model_a_selector)
         self.btn_model_a = QPushButton("LOAD MODEL A (.ZIP)")
         self.btn_model_a.clicked.connect(lambda: self._choose_model(self.model_a_selector))
         setup.addWidget(self.btn_model_a)
 
-        setup.addWidget(QLabel("Model B / Right"))
+        setup.addWidget(QLabel("SAC-model rechts"))
         setup.addWidget(self.model_b_selector)
         self.btn_model_b = QPushButton("LOAD MODEL B (.ZIP)")
         self.btn_model_b.clicked.connect(lambda: self._choose_model(self.model_b_selector))
@@ -195,6 +291,10 @@ class PlaygroundDashboard(QWidget):
         self.mode_hint = QLabel()
         self.mode_hint.setWordWrap(True)
         self.mode_hint.setStyleSheet("color: #a9b8ad;")
+        self.mode_hint.setText(
+            "Kies voor elke tafelhelft onafhankelijk een bestaande controller. "
+            "Rechts worden lengte-observaties en acties gespiegeld."
+        )
         setup.addWidget(self.mode_hint)
 
         self.btn_start = QPushButton("START MATCH")
@@ -234,16 +334,22 @@ class PlaygroundDashboard(QWidget):
         hud.addWidget(self.puck_speed_label)
         arena_layout.addLayout(hud)
 
+        self.field_overlays_toggle = QCheckBox("Toon alle veldvakken")
+        self.field_overlays_toggle.setChecked(True)
+        arena_layout.addWidget(self.field_overlays_toggle, alignment=Qt.AlignHCenter)
+
         self.field = MatchFieldWidget()
         self.field.setMinimumSize(480, 340)
         self.field.target_changed.connect(self._set_human_target)
+        self.field_overlays_toggle.toggled.connect(
+            self.field.set_zone_overlay_visible
+        )
         arena_layout.addWidget(self.field, stretch=1)
-        self.status_label = QLabel("Choose a mode and press START MATCH.")
+        self.status_label = QLabel("Kies twee controllers en druk op START MATCH.")
         self.status_label.setWordWrap(True)
         arena_layout.addWidget(self.status_label)
         body.addWidget(arena_panel, stretch=1)
-
-        self._on_mode_changed()
+        self._on_controller_changed()
 
     @staticmethod
     def _section_title(text: str) -> QLabel:
@@ -278,27 +384,21 @@ class PlaygroundDashboard(QWidget):
             existing = selector.count() - 1
         selector.setCurrentIndex(existing)
 
-    def _on_mode_changed(self, *_args) -> None:
-        mode = self.mode_selector.currentData()
-        needs_model_a = mode in (AI_VS_AI, AI_VS_SCRIPTED)
-        needs_model_b = mode in (HUMAN_VS_AI, AI_VS_AI)
-        self.scripted_opponent_label.setVisible(mode == AI_VS_SCRIPTED)
-        self.scripted_opponent_selector.setVisible(mode == AI_VS_SCRIPTED)
-        self.scripted_opponent_selector.setEnabled(mode == AI_VS_SCRIPTED)
-        self.opponent_speed_label.setVisible(mode == AI_VS_SCRIPTED)
-        self.opponent_speed_slider.setVisible(mode == AI_VS_SCRIPTED)
-        self.opponent_speed_slider.setEnabled(mode == AI_VS_SCRIPTED)
-        self.model_a_selector.setEnabled(needs_model_a)
-        self.btn_model_a.setEnabled(needs_model_a)
-        self.model_b_selector.setEnabled(needs_model_b)
-        self.btn_model_b.setEnabled(needs_model_b)
-        self.field.set_control_enabled(mode == HUMAN_VS_AI and self.simulator is not None)
-        self.mode_hint.setText(
-            {
-                HUMAN_VS_AI: "Left mallet: mouse. Right mallet: selected AI model.",
-                AI_VS_AI: "Select two policies. Model B is mirrored to play from the right side.",
-                AI_VS_SCRIPTED: "Model A plays from the left against the selected scripted opponent.",
-            }[mode]
+    def _on_controller_changed(self, *_args) -> None:
+        if not hasattr(self, "model_a_selector"):
+            return
+        setup_enabled = self.simulator is None
+        left_is_sac = self.left_controller_selector.currentData() == "sac"
+        right_is_sac = self.right_controller_selector.currentData() == "sac"
+        self.model_a_selector.setEnabled(setup_enabled and left_is_sac)
+        self.btn_model_a.setEnabled(setup_enabled and left_is_sac)
+        self.model_b_selector.setEnabled(setup_enabled and right_is_sac)
+        self.btn_model_b.setEnabled(setup_enabled and right_is_sac)
+        self.left_controller_selector.setEnabled(setup_enabled)
+        self.right_controller_selector.setEnabled(setup_enabled)
+        self.field.set_control_enabled(
+            self.left_controller_selector.currentData() == "mouse",
+            self.right_controller_selector.currentData() == "mouse",
         )
 
     def _selected_model_path(self, selector: QComboBox) -> str | None:
@@ -311,15 +411,14 @@ class PlaygroundDashboard(QWidget):
         if self.simulator is not None:
             self.simulator.close()
             self.simulator = None
-        mode = self.mode_selector.currentData()
         try:
             self.simulator = MatchSimulator(
-                mode=mode,
+                mode=AI_VS_AI,
                 model_a_path=self._selected_model_path(self.model_a_selector),
                 model_b_path=self._selected_model_path(self.model_b_selector),
                 seed=int(time.time_ns() % (2**32)),
-                scripted_opponent=self.scripted_opponent_selector.currentData(),
-                opponent_speed_scale=self.opponent_speed_slider.value() / 100.0,
+                left_controller=self.left_controller_selector.currentData(),
+                right_controller=self.right_controller_selector.currentData(),
             )
         except (ValueError, OSError) as exc:
             self.btn_pause.setEnabled(False)
@@ -332,12 +431,16 @@ class PlaygroundDashboard(QWidget):
         self.right_score = 0
         self._accumulator = 0.0
         self.field.update_observation_vector(self.simulator.observation)
-        self.field.set_control_enabled(mode == HUMAN_VS_AI)
+        self._on_controller_changed()
         self._set_setup_enabled(False)
         self.btn_pause.setText("PAUSE")
         self.btn_pause.setEnabled(True)
         self.btn_reset_puck.setEnabled(True)
-        self.status_label.setText(f"Match running: {MODE_LABELS[mode]}")
+        self.status_label.setText(
+            "Match running: "
+            f"{CONTROLLER_LABELS[self.left_controller_selector.currentData()]} vs "
+            f"{CONTROLLER_LABELS[self.right_controller_selector.currentData()]}"
+        )
         self._clock.start()
         self._simulation_timer.start()
         self._hud_timer.start()
@@ -356,7 +459,7 @@ class PlaygroundDashboard(QWidget):
             self._simulation_timer.start()
             self._hud_timer.start()
             self.btn_pause.setText("PAUSE")
-            self.status_label.setText(f"Match running: {MODE_LABELS[self.simulator.mode]}")
+            self.status_label.setText("Match running")
 
     def reset_puck(self) -> None:
         if self.simulator is None:
@@ -376,34 +479,32 @@ class PlaygroundDashboard(QWidget):
         self.btn_reset_puck.setEnabled(False)
         self.btn_pause.setText("PAUSE")
         self._set_setup_enabled(True)
-        self._on_mode_changed()
+        self._on_controller_changed()
         if self.on_back is not None:
             self.on_back()
 
     def _set_setup_enabled(self, enabled: bool) -> None:
-        self.mode_selector.setEnabled(enabled)
-        self.scripted_opponent_selector.setEnabled(
-            enabled and self.mode_selector.currentData() == AI_VS_SCRIPTED
-        )
-        self.opponent_speed_slider.setEnabled(
-            enabled and self.mode_selector.currentData() == AI_VS_SCRIPTED
-        )
+        self.left_controller_selector.setEnabled(enabled)
+        self.right_controller_selector.setEnabled(enabled)
         self.model_a_selector.setEnabled(
-            enabled and self.mode_selector.currentData() in (AI_VS_AI, AI_VS_SCRIPTED)
+            enabled and self.left_controller_selector.currentData() == "sac"
         )
         self.model_b_selector.setEnabled(
-            enabled and self.mode_selector.currentData() in (HUMAN_VS_AI, AI_VS_AI)
+            enabled and self.right_controller_selector.currentData() == "sac"
         )
         self.btn_model_a.setEnabled(
-            enabled and self.mode_selector.currentData() in (AI_VS_AI, AI_VS_SCRIPTED)
+            enabled and self.left_controller_selector.currentData() == "sac"
         )
         self.btn_model_b.setEnabled(
-            enabled and self.mode_selector.currentData() in (HUMAN_VS_AI, AI_VS_AI)
+            enabled and self.right_controller_selector.currentData() == "sac"
         )
 
     def _set_human_target(self, x_m: float, y_m: float) -> None:
-        if self.simulator is not None and self.simulator.mode == HUMAN_VS_AI:
-            self.simulator.set_mouse_target(x_m, y_m)
+        if self.simulator is not None:
+            if self.left_controller_selector.currentData() == "mouse":
+                self.simulator.set_mouse_target(x_m, y_m)
+            if self.right_controller_selector.currentData() == "mouse":
+                self.simulator.set_right_mouse_target(x_m, y_m)
 
     def _advance_simulation(self) -> None:
         if self.simulator is None:
@@ -441,6 +542,9 @@ class PlaygroundDashboard(QWidget):
         seconds = elapsed % 60.0
         self.match_time_label.setText(f"{minutes:02d}:{seconds:05.2f}")
         self.puck_speed_label.setText(f"PUCK  {self.simulator.puck_speed_mps:.2f} m/s")
+        monitor = getattr(self.simulator, "state_monitor", None)
+        if monitor is not None:
+            self.field.set_state_monitor(monitor)
 
     def closeEvent(self, event) -> None:
         self._simulation_timer.stop()

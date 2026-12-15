@@ -13,16 +13,28 @@ from ai.opponents.basic import BasicHit
 from ai.opponents.corner import CornerAwareStrikerOpponent
 from ai.opponents.experimentel import ReceiveStrikerOpponent
 from ai.opponents.modular import ModularOpponent
+from ai.opponents.attacker import ComplexOpponent
+from ai.opponents.striker_defender import SimpleStrikerOpponent
+from ai.opponents.state_scripts import StateScriptOpponent
 from core.coordinate_contract import (
     ROBOT_LENGTH_BOUNDS_M,
     ROBOT_WIDTH_BOUNDS_M,
+    velocity_mps_to_action,
     xy_action_to_velocity_mps,
 )
+from core.state_script_controller import StateScriptController
 
 HUMAN_VS_AI = "human_vs_ai"
 AI_VS_AI = "ai_vs_ai"
 AI_VS_SCRIPTED = "ai_vs_scripted"
 MATCH_MODES = (HUMAN_VS_AI, AI_VS_AI, AI_VS_SCRIPTED)
+PLAYGROUND_CONTROLLERS = (
+    "mouse",
+    "sac",
+    "simple_striker",
+    "complex",
+    "state_script",
+)
 
 
 def mirror_observation_for_right_player(observation: np.ndarray) -> np.ndarray:
@@ -125,6 +137,8 @@ class MatchSimulator:
         seed: int | None = None,
         scripted_opponent: str = "Complex Opponent",
         opponent_speed_scale: float = 1.0,
+        left_controller: str | None = None,
+        right_controller: str | None = None,
     ) -> None:
         if mode not in MATCH_MODES:
             raise ValueError(f"mode must be one of: {', '.join(MATCH_MODES)}")
@@ -133,17 +147,39 @@ class MatchSimulator:
         self.model_b_path = Path(model_b_path) if model_b_path else None
         self.model_a = None
         self.model_b = None
+        self.playground_controllers = (
+            left_controller is not None or right_controller is not None
+        )
+        self.left_controller = left_controller
+        self.right_controller = right_controller
+        if self.playground_controllers:
+            if left_controller not in PLAYGROUND_CONTROLLERS:
+                raise ValueError(f"left_controller must be one of {PLAYGROUND_CONTROLLERS}")
+            if right_controller not in PLAYGROUND_CONTROLLERS:
+                raise ValueError(f"right_controller must be one of {PLAYGROUND_CONTROLLERS}")
+            if left_controller == "sac":
+                if self.model_a_path is None:
+                    raise ValueError("A model must be selected for the left SAC controller")
+                self.model_a = load_policy(self.model_a_path)
+            if right_controller == "sac":
+                if self.model_b_path is None:
+                    raise ValueError("A model must be selected for the right SAC controller")
+                self.model_b = load_policy(self.model_b_path)
+        else:
+            if mode in (AI_VS_AI, AI_VS_SCRIPTED):
+                if self.model_a_path is None:
+                    raise ValueError("Model A is required for this match mode")
+                self.model_a = load_policy(self.model_a_path)
+            if mode in (HUMAN_VS_AI, AI_VS_AI):
+                if self.model_b_path is None:
+                    raise ValueError("Model B is required for this match mode")
+                self.model_b = load_policy(self.model_b_path)
 
-        if mode in (AI_VS_AI, AI_VS_SCRIPTED):
-            if self.model_a_path is None:
-                raise ValueError("Model A is required for this match mode")
-            self.model_a = load_policy(self.model_a_path)
-        if mode in (HUMAN_VS_AI, AI_VS_AI):
-            if self.model_b_path is None:
-                raise ValueError("Model B is required for this match mode")
-            self.model_b = load_policy(self.model_b_path)
-
-        opponent_type = "complex" if mode == AI_VS_SCRIPTED else "none"
+        opponent_type = (
+            "none"
+            if self.playground_controllers
+            else "complex" if mode == AI_VS_SCRIPTED else "none"
+        )
         self.env = AirHockeyGymEnv(
             seed=seed,
             opponent_type=opponent_type,
@@ -175,7 +211,27 @@ class MatchSimulator:
         self.observation, _ = self.env.reset(seed=seed)
         self._reset_policy_states()
         self.mouse_target_m = self.env.robot_position_m.copy()
+        self.right_mouse_target_m = self.env._opponent_position.copy()
+        self.left_script = self._build_playground_script(left_controller)
+        self.right_script = self._build_playground_script(right_controller)
+        self.state_monitor = (
+            self.left_script
+            if isinstance(self.left_script, StateScriptOpponent)
+            else self.right_script
+            if isinstance(self.right_script, StateScriptOpponent)
+            else StateScriptController()
+        )
         self.elapsed_steps = 0
+
+    @staticmethod
+    def _build_playground_script(controller: str | None):
+        if controller == "simple_striker":
+            return SimpleStrikerOpponent()
+        if controller == "complex":
+            return ComplexOpponent()
+        if controller == "state_script":
+            return StateScriptOpponent()
+        return None
 
     @staticmethod
     def _predict(model: Any, observation: np.ndarray) -> np.ndarray:
@@ -200,6 +256,82 @@ class MatchSimulator:
             dtype=np.float64,
         )
 
+    def set_right_mouse_target(self, x_m: float, y_m: float) -> None:
+        half_length = self.env.FIELD_LENGTH_M / 2.0
+        self.right_mouse_target_m = np.asarray(
+            [
+                np.clip(x_m, self.env.MALLET_RADIUS_M, half_length - self.env.MALLET_RADIUS_M),
+                np.clip(y_m, ROBOT_WIDTH_BOUNDS_M[0], ROBOT_WIDTH_BOUNDS_M[1]),
+            ],
+            dtype=np.float64,
+        )
+
+    def _playground_action(
+        self,
+        controller: str,
+        script,
+        model,
+        mallet_position: np.ndarray,
+        right_side: bool,
+    ) -> np.ndarray:
+        puck = self.env.puck_position_m
+        puck_velocity = self.env.puck_velocity_mps
+        mallet = np.asarray(mallet_position, dtype=np.float64).copy()
+        if right_side:
+            puck[0] *= -1.0
+            puck_velocity[0] *= -1.0
+            mallet[0] *= -1.0
+        legacy_positive_end = controller in ("simple_striker", "complex")
+        if legacy_positive_end:
+            puck[0] *= -1.0
+            puck_velocity[0] *= -1.0
+            mallet[0] *= -1.0
+
+        if controller == "mouse":
+            target = (
+                self.right_mouse_target_m if right_side else self.mouse_target_m
+            ).copy()
+            if right_side:
+                target[0] *= -1.0
+            local_action = np.clip((target - mallet) * 8.0, -1.0, 1.0)
+        elif controller == "sac":
+            observation = (
+                mirror_observation_for_right_player(self.observation)
+                if right_side
+                else self.observation
+            )
+            physical_xy_action = self._predict(model, observation)
+        else:
+            local_velocity = script.get_action(
+                puck,
+                puck_velocity,
+                mallet,
+                self.env.FIELD_LENGTH_M,
+                self.env.FIELD_WIDTH_M,
+                self.env.MALLET_RADIUS_M,
+            )
+            if legacy_positive_end:
+                local_velocity = np.asarray(local_velocity, dtype=np.float64).copy()
+                local_velocity[0] *= -1.0
+            local_action = velocity_mps_to_action(local_velocity)
+
+        if controller != "sac":
+            physical_xy_action = np.asarray(local_action, dtype=np.float32)[[1, 0]]
+        if right_side:
+            physical_xy_action = mirror_action_for_right_player(physical_xy_action)
+        return np.clip(physical_xy_action, -1.0, 1.0)
+
+    def _advance_playground_opponent(self, action: np.ndarray) -> None:
+        target_velocity = xy_action_to_velocity_mps(action)
+        half_length = self.env.FIELD_LENGTH_M / 2.0
+        self.env._advance_mallet(
+            self.env._opponent_position,
+            self.env._opponent_velocity,
+            target_velocity,
+            (self.env.MALLET_RADIUS_M, half_length - self.env.MALLET_RADIUS_M),
+            y_limits=ROBOT_WIDTH_BOUNDS_M,
+        )
+
     def _human_action(self) -> np.ndarray:
         delta = self.mouse_target_m - self.env.robot_position_m
         length_width_action = np.asarray(
@@ -220,7 +352,23 @@ class MatchSimulator:
     def step(self):
         """Advance one 100 Hz simulation frame and cache the new state."""
         observation = self.env.observation
-        if self.mode == HUMAN_VS_AI:
+        if self.playground_controllers:
+            left_action = self._playground_action(
+                self.left_controller,
+                self.left_script,
+                self.model_a,
+                self.env.robot_position_m,
+                right_side=False,
+            )
+            right_action = self._playground_action(
+                self.right_controller,
+                self.right_script,
+                self.model_b,
+                self.env._opponent_position,
+                right_side=True,
+            )
+            self._advance_playground_opponent(right_action)
+        elif self.mode == HUMAN_VS_AI:
             left_action = self._human_action()
             right_action = mirror_action_for_right_player(
                 self._predict(self.model_b, mirror_observation_for_right_player(observation))
@@ -237,7 +385,15 @@ class MatchSimulator:
 
         self.observation, reward, terminated, truncated, info = self.env.step(left_action)
         self.elapsed_steps += 1
+        if isinstance(self.state_monitor, StateScriptController):
+            self.state_monitor.select_action(
+                self.env.puck_position_m,
+                self.env.puck_velocity_mps,
+                self.env.robot_position_m,
+                self.env.DT,
+            )
         return self.observation.copy(), reward, terminated, truncated, info
+
 
     def reset_after_goal(self, scored_for: str | None = None) -> None:
         """Reset positions and serve from center while preserving match clock."""

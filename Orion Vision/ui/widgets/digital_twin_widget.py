@@ -591,6 +591,7 @@ class DigitalTwinWidget(QWidget):
             center_circle_radius,
             center_circle_radius,
         )
+        self._paint_custom_field_overlay(painter, field)
 
         observation_text = (
             f"Robot obs: [{self._observation[6]:.3f}, "
@@ -798,6 +799,10 @@ class DigitalTwinWidget(QWidget):
             painter.setBrush(QColor("#ffb000"))
             painter.drawEllipse(target_center, target_radius, target_radius)
         painter.end()
+
+    def _paint_custom_field_overlay(self, painter: QPainter, field: QRectF) -> None:
+        """Hook for field-specific overlays drawn beneath the moving markers."""
+        del painter, field
 
     @staticmethod
     def _draw_action_vector(

@@ -432,6 +432,7 @@ class OrionLiveDashboard(QWidget):
                 "Receive Opponent",
                 "Corner Clear Opponent",
                 "Strike Opponent",
+                "State Script Opponent",
                 "Muisbesturing (Virtual Twin)",
             ]
         )
