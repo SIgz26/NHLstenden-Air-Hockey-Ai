@@ -58,6 +58,12 @@ class DigitalTwinWidget(QWidget):
     ATTACK_FIELD_LENGTH_MM = 650.0
     # Distance from the robot-side end wall to the attack zone.
     ATTACK_FIELD_BACK_OFFSET_MM = 100.0
+    # Strip between the attack zone and the table center line.
+    HOLD_LINE_LENGTH_MM = (
+        FIELD_WIDTH_MM / 2.0
+        - ATTACK_FIELD_BACK_OFFSET_MM
+        - ATTACK_FIELD_LENGTH_MM
+    )
     # Separate distances from the X− and X+ side walls.
     ATTACK_FIELD_X_MINUS_OFFSET_MM = 100.0
     ATTACK_FIELD_X_PLUS_OFFSET_MM = 100.0
@@ -86,6 +92,7 @@ class DigitalTwinWidget(QWidget):
         self._sac_action: tuple[float, float] | None = None
         self._manual_control_enabled = False
         self._show_attack_field = False
+        self._show_hold_line = False
         self._show_opponent_field = False
         self._show_back_wall_zone = False
         self._show_x_minus_wall_zone = False
@@ -140,13 +147,18 @@ class DigitalTwinWidget(QWidget):
         self.update()
 
     def set_field_overlay_visibility(
-        self, attack_field: bool | None = None, opponent_field: bool | None = None
+        self,
+        attack_field: bool | None = None,
+        opponent_field: bool | None = None,
+        hold_line: bool | None = None,
     ) -> None:
-        """Show or hide the two table-half overlays independently."""
+        """Show or hide the attack, hold-line, and opponent field overlays."""
         if attack_field is not None:
             self._show_attack_field = bool(attack_field)
         if opponent_field is not None:
             self._show_opponent_field = bool(opponent_field)
+        if hold_line is not None:
+            self._show_hold_line = bool(hold_line)
         self.update()
 
     def set_wall_zone_visibility(
@@ -465,6 +477,7 @@ class DigitalTwinWidget(QWidget):
 
         if (
             self._show_attack_field
+            or self._show_hold_line
             or self._show_opponent_field
             or self._show_back_wall_zone
             or self._show_x_minus_wall_zone
@@ -497,6 +510,21 @@ class DigitalTwinWidget(QWidget):
                 attack_right - attack_left,
                 field.height(),
             )
+            hold_line_width = max(
+                0.0,
+                min(
+                    center_line_x - attack_right,
+                    field.width()
+                    * self.HOLD_LINE_LENGTH_MM
+                    / self.FIELD_WIDTH_MM,
+                ),
+            )
+            hold_line_rect = QRectF(
+                center_line_x - hold_line_width,
+                field.top(),
+                hold_line_width,
+                field.height(),
+            )
             defense_rect = QRectF(
                 center_line_x, field.top(), field.width() / 2.0, field.height()
             )
@@ -523,6 +551,8 @@ class DigitalTwinWidget(QWidget):
                 painter.fillRect(defense_rect, QColor(77, 156, 217, 38))
             if self._show_attack_field:
                 painter.fillRect(attack_rect, QColor(56, 189, 138, 42))
+            if self._show_hold_line:
+                painter.fillRect(hold_line_rect, QColor(232, 198, 83, 34))
             if self._show_back_wall_zone:
                 painter.fillRect(back_wall_rect, QColor(245, 180, 75, 92))
             if self._show_x_minus_wall_zone:
@@ -547,6 +577,13 @@ class DigitalTwinWidget(QWidget):
                     ),
                     Qt.AlignCenter,
                     "AANVALSVELD",
+                )
+            if self._show_hold_line and hold_line_rect.width() > 0.0:
+                painter.setPen(QColor("#f2db8a"))
+                painter.drawText(
+                    hold_line_rect.adjusted(2.0, 0.0, -2.0, 0.0),
+                    Qt.AlignCenter,
+                    "HOLD_LINE",
                 )
             if self._show_opponent_field:
                 painter.setPen(QColor("#9ac9f0"))
@@ -894,9 +931,9 @@ class DigitalTwinWindow(QDialog):
         layout.addWidget(self.twin_widget)
 
     def _set_all_field_overlays_visible(self, visible: bool) -> None:
-        """Toggle attack, defense, and all three wall zones together."""
+        """Toggle attack, hold-line, defense, and all wall zones together."""
         self.twin_widget.set_field_overlay_visibility(
-            attack_field=visible, opponent_field=visible
+            attack_field=visible, opponent_field=visible, hold_line=visible
         )
         self.twin_widget.set_wall_zone_visibility(
             back_wall=visible,
