@@ -8,16 +8,16 @@ class ModularConfig:
     """Safety facts and behavior thresholds, expressed in SI units."""
 
     max_speed: float = 0.95
-    accel_planning: float = 4.0
+    accel_planning: float = 12.0
     plc_edge_margin_m: float = 0.020
-    python_edge_margin_m: float = 0.030
+    python_edge_margin_m: float = 0.020
     watchdog_timeout_s: float = 0.400
     puck_radius_m: float = 0.0365
     default_mallet_radius_m: float = 0.0475
     defend_line_from_goal_m: float = 0.04
     puck_prediction_time_s: float = 0.50
     max_prediction_time_s: float = 0.90
-    goal_half_width_m: float = 0.125
+    goal_half_width_m: float = 0.100
     high_puck_speed_mps: float = 1.25
     receive_prediction_s: float = 0.50
     receive_impact_window_m: float = 0.10

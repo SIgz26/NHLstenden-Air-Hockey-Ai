@@ -18,6 +18,7 @@ class ModularState(Enum):
 class CornerClearPhase(Enum):
     APPROACH_AROUND = auto()
     GET_BEHIND = auto()
+    ALIGN_SIDE = auto()
     PUSH_OUT = auto()
     EXIT = auto()
 

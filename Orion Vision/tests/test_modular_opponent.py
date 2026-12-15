@@ -83,6 +83,32 @@ def test_corner_clear_uses_waypoint_or_wall_side_variant():
     assert not np.allclose(controller.corner_clear_waypoint, (-0.85, 0.45))
 
 
+def test_corner_clear_does_not_replay_exit_until_puck_leaves_corner():
+    controller = ModularOpponent()
+    controller.config.state_min_dwell_s = 0.0
+
+    action(controller, (-0.85, 0.45), (0.0, 0.0), mallet=(-0.70, 0.0), now=0.0)
+    action(controller, (-0.85, 0.45), (0.0, 0.0), mallet=(-0.93, 0.0), now=0.1)
+    action(controller, (-0.85, 0.45), (0.0, 0.0), mallet=(-0.93, 0.45), now=0.2)
+    action(controller, (-0.85, 0.45), (0.0, 0.0), mallet=(-0.85, 0.4425), now=0.3)
+    action(controller, (-0.85, 0.45), (0.0, 0.0), mallet=(-0.75, 0.4425), now=0.4)
+    action(controller, (-0.85, 0.45), (0.0, 0.0), mallet=(-0.67, 0.225), now=0.5)
+
+    # The next cycle starts a fresh approach even though the puck is still in
+    # the corner and the first attempt did not move it out.
+    action(controller, (-0.85, 0.45), (0.0, 0.0), mallet=(-0.67, 0.225), now=0.6)
+    assert controller.state is ModularState.CORNER_CLEAR
+    assert controller._corner_state.phase is CornerClearPhase.APPROACH_AROUND
+
+
+def test_corner_clear_holds_position_when_puck_is_not_in_stationary_corner():
+    controller = CornerClearOpponent()
+    result = action(controller, (-0.60, 0.20), (0.0, 0.0), mallet=(-0.70, 0.10), now=0.0)
+
+    assert controller.state is ModularState.CORNER_CLEAR
+    assert result == pytest.approx((0.0, 0.0))
+
+
 def test_strike_latches_attack_line_and_finishes_with_zero():
     controller = ModularOpponent()
     controller.config.puck_prediction_time_s = 0.12
