@@ -51,6 +51,7 @@ class ScriptedOpponentWorker(QThread):
     """Run a scripted opponent against the newest calibrated live observation."""
 
     action_updated = pyqtSignal(float, float)
+    state_updated = pyqtSignal(str, str, object, float)
     error_occurred = pyqtSignal(str)
 
     def __init__(
@@ -81,6 +82,9 @@ class ScriptedOpponentWorker(QThread):
         self._action_sink = action_sink
         self._period_ns = int(1_000_000_000 / frequency_hz)
         self._stop_requested = threading.Event()
+        self._has_live_state = False
+        self._last_state_signature: tuple[str, str, tuple[str, ...]] | None = None
+        self._last_state_emit_ns = 0
 
     def stop(self) -> None:
         self._stop_requested.set()
@@ -93,6 +97,7 @@ class ScriptedOpponentWorker(QThread):
                 if self._action_sink is not None:
                     self._action_sink(*action)
                 self.action_updated.emit(*action)
+                self._emit_state_status()
 
                 deadline_ns += self._period_ns
                 remaining_ns = deadline_ns - time.perf_counter_ns()
@@ -116,6 +121,7 @@ class ScriptedOpponentWorker(QThread):
             self._stop_requested.set()
 
     def _calculate_action(self) -> tuple[float, float]:
+        self._has_live_state = False
         if (
             not self.sim_bridge.physical_table_calibrated
             or not self.sim_bridge.has_fresh_puck_detection(max_age_s=0.25)
@@ -125,6 +131,7 @@ class ScriptedOpponentWorker(QThread):
         physical_state = self.sim_bridge.get_opponent_physical_state()
         if physical_state is None:
             return 0.0, 0.0
+        self._has_live_state = True
         puck_pos_m, puck_vel_mps, mallet_pos_m = physical_state
         field_length_mm = SimBridge.PHYSICAL_TABLE_LENGTH_MM
         field_width_mm = SimBridge.PHYSICAL_TABLE_WIDTH_MM
@@ -147,3 +154,30 @@ class ScriptedOpponentWorker(QThread):
         vx_mm_s = float(desired_velocity_mps[1] * 1000.0)
         vy_mm_s = float(-desired_velocity_mps[0] * 1000.0)
         return limit_velocity(vx_mm_s, vy_mm_s)
+
+    def _emit_state_status(self) -> None:
+        if not self._has_live_state:
+            state_name = "Wachten op live puckdata"
+            zones: tuple[str, ...] = ()
+            dwell_time_s = 0.0
+        else:
+            state = getattr(self.opponent, "state_name", None)
+            if state is None:
+                state = getattr(self.opponent, "state", None)
+            if state is None:
+                state = getattr(self.opponent, "mode", "ACTIEF")
+            state_name = getattr(state, "name", str(state))
+            zones = tuple(getattr(self.opponent, "active_zones", ()))
+            dwell_time_s = float(getattr(self.opponent, "dwell_time_s", 0.0))
+
+        signature = (self.opponent_name, state_name, zones)
+        now_ns = time.perf_counter_ns()
+        if (
+            signature != self._last_state_signature
+            or now_ns - self._last_state_emit_ns >= 100_000_000
+        ):
+            self.state_updated.emit(
+                self.opponent_name, state_name, zones, dwell_time_s
+            )
+            self._last_state_signature = signature
+            self._last_state_emit_ns = now_ns

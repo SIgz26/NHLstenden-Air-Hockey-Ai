@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 
 from ai.opponents.base_opponent import BaseOpponent
-from .attack_shot import AttackShotStateOpponent
+from .attack_shot import AttackShotStateOpponent, RicochetShotStateOpponent
 from .backwall import BackwallStateOpponent
 from .defend import DefendStateOpponent, HoldLineStateOpponent
 from .intercept import InterceptStateOpponent
@@ -32,7 +32,7 @@ class StateScriptOpponent(BaseOpponent):
             "STATE_HOLD_LINE": HoldLineStateOpponent(),
             "STATE_INTERCEPT": InterceptStateOpponent(),
             "STATE_POSITION_BEHIND": PositionBehindStateOpponent(),
-            "STATE_ATTACK_SHOT": AttackShotStateOpponent(),
+            "STATE_ATTACK_SHOT": RicochetShotStateOpponent(),
             "STATE_SIDEWALL_PLAY": SidewallStateOpponent(),
             "STATE_BACKWALL_CLEAR": BackwallStateOpponent(),
         }
