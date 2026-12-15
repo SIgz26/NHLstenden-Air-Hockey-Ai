@@ -2,6 +2,12 @@
 
 from .config import ModularConfig
 from .controller import ModularOpponent
+from .profiles import (
+    CornerClearOpponent,
+    DefendOpponent,
+    ReceiveOpponent,
+    StrikeOpponent,
+)
 from .states import CornerClearPhase, ModularState, StrikePhase
 
 __all__ = [
@@ -9,5 +15,9 @@ __all__ = [
     "ModularConfig",
     "ModularOpponent",
     "ModularState",
+    "DefendOpponent",
+    "ReceiveOpponent",
+    "CornerClearOpponent",
+    "StrikeOpponent",
     "StrikePhase",
 ]

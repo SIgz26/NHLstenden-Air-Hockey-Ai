@@ -10,15 +10,11 @@ import numpy as np
 from ai.opponents.base_opponent import BaseOpponent
 
 from .config import ModularConfig
-from .states import (
-    CornerClearState,
-    DefendState,
-    ModularState,
-    OpponentContext,
-    ReceiveState,
-    StrikePhase,
-    StrikeState,
-)
+from .corner_clear import CornerClearState
+from .defend import DefendState
+from .receive import ReceiveState
+from .states import ModularState, OpponentContext, StrikePhase
+from .strike import StrikeState
 from .velocity_controller import PositionVelocityController
 
 
@@ -29,9 +25,11 @@ class ModularOpponent(BaseOpponent):
         self,
         config: ModularConfig | None = None,
         clock: Callable[[], float] = time.monotonic,
+        forced_state: ModularState | None = None,
     ) -> None:
         self.config = config or ModularConfig()
         self._clock = clock
+        self.forced_state = forced_state
         self.velocity_controller = PositionVelocityController(self.config)
         self.state = ModularState.DEFEND
         self.corner_phase = None
@@ -70,8 +68,32 @@ class ModularOpponent(BaseOpponent):
         velocity[0] *= side_sign
         mallet = mallet_global.copy()
         mallet[0] *= side_sign
+        prediction_time = float(
+            np.clip(
+                self.config.puck_prediction_time_s,
+                0.0,
+                self.config.max_prediction_time_s,
+            )
+        )
+        predicted_puck = puck + velocity * prediction_time
+        predicted_puck = np.asarray(
+            [
+                np.clip(
+                    predicted_puck[0],
+                    -float(field_length) / 2.0,
+                    float(field_length) / 2.0,
+                ),
+                np.clip(
+                    predicted_puck[1],
+                    -float(field_width) / 2.0,
+                    float(field_width) / 2.0,
+                ),
+            ],
+            dtype=np.float64,
+        )
         ctx = OpponentContext(
             puck=puck,
+            predicted_puck=predicted_puck,
             puck_velocity=velocity,
             mallet=mallet,
             field_length=float(field_length),
@@ -108,12 +130,12 @@ class ModularOpponent(BaseOpponent):
     def _select_state(self, ctx: OpponentContext, now: float) -> None:
         if self.state is ModularState.STRIKE:
             return
-        desired = ModularState.DEFEND
-        if self._corner_condition(ctx):
+        desired = self.forced_state or ModularState.DEFEND
+        if self.forced_state is None and self._corner_condition(ctx):
             desired = ModularState.CORNER_CLEAR
-        elif self._receive_condition(ctx):
+        elif self.forced_state is None and self._receive_condition(ctx):
             desired = ModularState.RECEIVE
-        elif self._strike_condition(ctx):
+        elif self.forced_state is None and self._strike_condition(ctx):
             desired = ModularState.STRIKE
         elapsed = now - self._state_entered_at
         if desired != self.state and (self._state_entered_at == float("-inf") or elapsed >= self.config.state_min_dwell_s):
@@ -142,21 +164,21 @@ class ModularOpponent(BaseOpponent):
         half_length = ctx.field_length / 2.0
         half_width = ctx.field_width / 2.0
         return (
-            ctx.puck[0] <= -half_length + self.config.corner_margin_m
-            and abs(ctx.puck[1]) >= half_width - self.config.corner_margin_m
+            ctx.predicted_puck[0] <= -half_length + self.config.corner_margin_m
+            and abs(ctx.predicted_puck[1]) >= half_width - self.config.corner_margin_m
             and float(np.linalg.norm(ctx.puck_velocity)) <= self.config.slow_puck_speed_mps
         )
 
     def _receive_condition(self, ctx: OpponentContext) -> bool:
         return (
             ctx.puck_velocity[0] < -self.config.high_puck_speed_mps
-            and ctx.puck[0] > ctx.mallet[0] - 0.20
+            and ctx.predicted_puck[0] > ctx.mallet[0] - 0.20
         )
 
     def _strike_condition(self, ctx: OpponentContext) -> bool:
         return (
-            ctx.puck[0] > -ctx.field_length / 2.0 + self.config.corner_margin_m
-            and ctx.puck[0] < ctx.field_length / 2.0 - self.config.python_edge_margin_m
+            ctx.predicted_puck[0] > -ctx.field_length / 2.0 + self.config.corner_margin_m
+            and ctx.predicted_puck[0] < ctx.field_length / 2.0 - self.config.python_edge_margin_m
             and float(np.linalg.norm(ctx.puck_velocity)) <= self.config.max_speed
             and float(np.linalg.norm(ctx.puck_velocity)) >= self.config.strike_min_speed_mps
         )

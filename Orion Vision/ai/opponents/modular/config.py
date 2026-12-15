@@ -14,7 +14,9 @@ class ModularConfig:
     watchdog_timeout_s: float = 0.400
     puck_radius_m: float = 0.0365
     default_mallet_radius_m: float = 0.0475
-    defend_line_from_goal_m: float = 0.24
+    defend_line_from_goal_m: float = 0.04
+    puck_prediction_time_s: float = 0.50
+    max_prediction_time_s: float = 0.90
     goal_half_width_m: float = 0.125
     high_puck_speed_mps: float = 1.25
     receive_prediction_s: float = 0.50

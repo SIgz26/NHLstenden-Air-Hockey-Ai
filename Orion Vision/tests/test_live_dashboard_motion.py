@@ -78,8 +78,21 @@ def test_agent_and_opponent_selector_remains_available_before_tracking(
 
 def test_modular_opponent_is_available_in_live_controller_selector(dashboard) -> None:
     assert dashboard.combo_controller.findText("Modular Opponent") >= 0
+    assert dashboard.combo_controller.findText("Defend Opponent") >= 0
+    assert dashboard.combo_controller.findText("Receive Opponent") >= 0
+    assert dashboard.combo_controller.findText("Corner Clear Opponent") >= 0
+    assert dashboard.combo_controller.findText("Strike Opponent") >= 0
     dashboard.combo_controller.setCurrentText("Modular Opponent")
     assert dashboard.combo_controller.currentText() == "Modular Opponent"
+
+
+def test_live_stream_uses_red_target_and_less_negative_fisheye_default(dashboard) -> None:
+    assert dashboard.fisheye_k1_slider.value() == -200
+    dashboard.combo_engine.setCurrentText("HSV Detection")
+    assert dashboard.slider_h_min.value() == 0
+    assert dashboard.slider_h_max.value() == 16
+    assert dashboard.slider_s_min.value() == 154
+    assert dashboard.slider_s_max.value() == 218
 
 
 @pytest.mark.parametrize(("state", "ready"), [(30, True), (40, True), (25, False)])
