@@ -18,7 +18,9 @@ class StateScriptOpponent(BaseOpponent):
 
     HIGH_INCOMING_SPEED_MPS = 0.8
     LOW_PUCK_SPEED_MPS = 0.25
+    MAX_PUCK_SPEED_FOR_DWELL_ATTACK_MPS = 0.60
     DWELL_THRESHOLD_S = 0.35
+    DEFENSE_RELEASE_DWELL_S = 0.15
     WALL_DEPTH_M = 0.10
     ATTACK_BACK_OFFSET_M = 0.10
     ATTACK_LENGTH_M = 0.65
@@ -39,6 +41,7 @@ class StateScriptOpponent(BaseOpponent):
         self.dwell_time_s = 0.0
         self._dwell_zone_key: tuple[str, ...] | None = None
         self._incoming_threat = False
+        self._incoming_clear_time_s = 0.0
         self._is_shooting = False
 
     def reset(self) -> None:
@@ -47,6 +50,7 @@ class StateScriptOpponent(BaseOpponent):
         self.dwell_time_s = 0.0
         self._dwell_zone_key = None
         self._incoming_threat = False
+        self._incoming_clear_time_s = 0.0
         self._is_shooting = False
 
     def get_action(self, puck_pos: np.ndarray, puck_vel: np.ndarray, opponent_pos: np.ndarray,
@@ -62,10 +66,20 @@ class StateScriptOpponent(BaseOpponent):
             self.dwell_time_s += self.CONTROL_DT_S
         self.active_zones = zones
 
-        if puck[0] >= 0.0 and velocity[0] < -0.05:
+        if (
+            ("VERDEDIGINGSVELD" in zones or "AANVALSVELD" in zones)
+            and velocity[0] < -0.05
+        ):
             self._incoming_threat = True
-        elif velocity[0] >= -0.05:
-            self._incoming_threat = False
+            self._incoming_clear_time_s = 0.0
+        elif self._incoming_threat:
+            if velocity[0] >= -0.05:
+                self._incoming_clear_time_s += self.CONTROL_DT_S
+                if self._incoming_clear_time_s >= self.DEFENSE_RELEASE_DWELL_S:
+                    self._incoming_threat = False
+                    self._incoming_clear_time_s = 0.0
+            else:
+                self._incoming_clear_time_s = 0.0
 
         if "ACHTERWAND" in zones:
             return self._run("STATE_BACKWALL_CLEAR", puck, velocity, mallet, field_length, field_width, mallet_radius)
@@ -82,7 +96,10 @@ class StateScriptOpponent(BaseOpponent):
         attack_ready = (
             self._is_shooting
             or speed <= self.LOW_PUCK_SPEED_MPS
-            or self.dwell_time_s >= self.DWELL_THRESHOLD_S
+            or (
+                self.dwell_time_s >= self.DWELL_THRESHOLD_S
+                and speed <= self.MAX_PUCK_SPEED_FOR_DWELL_ATTACK_MPS
+            )
         )
         if attack_ready:
             behind = puck.copy()
