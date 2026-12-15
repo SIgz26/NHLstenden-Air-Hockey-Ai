@@ -23,6 +23,7 @@ from ai.opponents.modular import (
     StrikeOpponent,
 )
 from ai.opponents.striker_defender import SimpleStrikerOpponent
+from ai.opponents.state_scripts import LiveStateScriptOpponent
 from core.coordinate_contract import MALLET_RADIUS_M
 from core.opcua_worker import limit_velocity
 from core.sim_bridge import SimBridge
@@ -42,6 +43,7 @@ OPPONENTS: dict[str, type[BaseOpponent]] = {
     "Receive Opponent": ReceiveOpponent,
     "Corner Clear Opponent": CornerClearOpponent,
     "Strike Opponent": StrikeOpponent,
+    "State Script Opponent": LiveStateScriptOpponent,
 }
 
 

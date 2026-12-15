@@ -15,6 +15,7 @@ from ai.opponents.experimentel import ReceiveStrikerOpponent
 from ai.opponents.modular import ModularOpponent
 from ai.opponents.attacker import ComplexOpponent
 from ai.opponents.striker_defender import SimpleStrikerOpponent
+from ai.opponents.state_scripts import StateScriptOpponent
 from core.coordinate_contract import (
     ROBOT_LENGTH_BOUNDS_M,
     ROBOT_WIDTH_BOUNDS_M,
@@ -211,9 +212,15 @@ class MatchSimulator:
         self._reset_policy_states()
         self.mouse_target_m = self.env.robot_position_m.copy()
         self.right_mouse_target_m = self.env._opponent_position.copy()
-        self.state_monitor = StateScriptController()
         self.left_script = self._build_playground_script(left_controller)
         self.right_script = self._build_playground_script(right_controller)
+        self.state_monitor = (
+            self.left_script
+            if isinstance(self.left_script, StateScriptOpponent)
+            else self.right_script
+            if isinstance(self.right_script, StateScriptOpponent)
+            else StateScriptController()
+        )
         self.elapsed_steps = 0
 
     @staticmethod
@@ -223,7 +230,7 @@ class MatchSimulator:
         if controller == "complex":
             return ComplexOpponent()
         if controller == "state_script":
-            return StateScriptController()
+            return StateScriptOpponent()
         return None
 
     @staticmethod
@@ -294,10 +301,6 @@ class MatchSimulator:
                 else self.observation
             )
             physical_xy_action = self._predict(model, observation)
-        elif controller == "state_script":
-            local_action = script.select_action(
-                puck, puck_velocity, mallet, self.env.DT
-            )
         else:
             local_velocity = script.get_action(
                 puck,
@@ -312,12 +315,7 @@ class MatchSimulator:
                 local_velocity[0] *= -1.0
             local_action = velocity_mps_to_action(local_velocity)
 
-        if controller == "state_script":
-            # StateScriptController already returns the normalized physical
-            # [width, length] action; the other scripted controllers return
-            # [length, width] velocities and need the conversion below.
-            physical_xy_action = np.asarray(local_action, dtype=np.float32)
-        elif controller != "sac":
+        if controller != "sac":
             physical_xy_action = np.asarray(local_action, dtype=np.float32)[[1, 0]]
         if right_side:
             physical_xy_action = mirror_action_for_right_player(physical_xy_action)
@@ -387,12 +385,13 @@ class MatchSimulator:
 
         self.observation, reward, terminated, truncated, info = self.env.step(left_action)
         self.elapsed_steps += 1
-        self.state_monitor.select_action(
-            self.env.puck_position_m,
-            self.env.puck_velocity_mps,
-            self.env.robot_position_m,
-            self.env.DT,
-        )
+        if isinstance(self.state_monitor, StateScriptController):
+            self.state_monitor.select_action(
+                self.env.puck_position_m,
+                self.env.puck_velocity_mps,
+                self.env.robot_position_m,
+                self.env.DT,
+            )
         return self.observation.copy(), reward, terminated, truncated, info
 
 
