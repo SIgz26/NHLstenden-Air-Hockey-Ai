@@ -18,7 +18,7 @@ class AttackShotStateOpponent(BaseOpponent):
         direction = goal - puck
         direction /= max(float(np.linalg.norm(direction)), 1e-6)
         contact = puck - direction * (MALLET_PUCK_COLLISION_DISTANCE_M * 0.5)
-        lateral = float(np.clip((contact[1] - mallet[1]) * 6.0 + direction[1] * 0.6, -0.85, 0.85))
+        lateral = float(np.clip((contact[1] - mallet[1]) * 6.0 + direction[1] * 0.6, -1.85, 1.85))
         return np.asarray([1.0, lateral], dtype=np.float64)
 
 

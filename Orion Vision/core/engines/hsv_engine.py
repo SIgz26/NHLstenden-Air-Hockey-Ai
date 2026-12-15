@@ -26,8 +26,8 @@ class HsvEngine(BaseEngine):
 
     def __init__(self) -> None:
         super().__init__()
-        self.h_min, self.h_max = 0, 16
-        self.s_min, self.s_max = 154, 218
+        self.h_min, self.h_max = 0, 9
+        self.s_min, self.s_max = 167, 218
         self.v_min, self.v_max = 40, 255
         self.min_area = 40
         self.max_area = 2500

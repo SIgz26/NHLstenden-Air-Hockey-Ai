@@ -32,7 +32,7 @@ class StateScriptOpponent(BaseOpponent):
             "STATE_HOLD_LINE": HoldLineStateOpponent(),
             "STATE_INTERCEPT": InterceptStateOpponent(),
             "STATE_POSITION_BEHIND": PositionBehindStateOpponent(),
-            "STATE_ATTACK_SHOT": RicochetShotStateOpponent(),
+            "STATE_ATTACK_SHOT": AttackShotStateOpponent(),
             "STATE_SIDEWALL_PLAY": SidewallStateOpponent(),
             "STATE_BACKWALL_CLEAR": BackwallStateOpponent(),
         }
