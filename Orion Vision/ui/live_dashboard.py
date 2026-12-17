@@ -22,7 +22,17 @@ from core.sim_bridge import SimBridge
 from ai.agent_worker import SACAgentWorker
 from ai.scripted_worker import ScriptedOpponentWorker
 from ai.sac_controller import LiveSACController
-from core.opcua_worker import OpcUaWorker, limit_velocity
+from core.opcua_worker import (
+    HOME_ALL_NODE,
+    MACHINE_ON_NODE,
+    MOTOR_RESET_NODE,
+    OpcUaWorker,
+    X_LEFT_NODE,
+    X_RIGHT_NODE,
+    Y_DOWN_NODE,
+    Y_UP_NODE,
+    limit_velocity,
+)
 from ui.debug_window import CameraDebugDialog
 from ui.widgets.digital_twin_widget import DigitalTwinWindow
 
@@ -343,6 +353,32 @@ class OrionLiveDashboard(QWidget):
         self.engine_settings_layout.setContentsMargins(0, 0, 0, 0)
         vision_options_layout.addWidget(self.engine_settings_widget)
         layout.addWidget(CollapsibleSection("VIEW & FILTER OPTIONS", vision_options))
+
+        plc_controls = QWidget()
+        plc_controls_layout = QGridLayout(plc_controls)
+        plc_controls_layout.setContentsMargins(8, 2, 8, 4)
+        plc_control_buttons = (
+            ("Motorfout resetten", MOTOR_RESET_NODE),
+            ("Machine aan", MACHINE_ON_NODE),
+            ("Home", HOME_ALL_NODE),
+            ("Y boven", Y_UP_NODE),
+            ("Y beneden", Y_DOWN_NODE),
+            ("X links", X_LEFT_NODE),
+            ("X rechts", X_RIGHT_NODE),
+        )
+        self.plc_control_buttons = {}
+        for index, (label, node_id) in enumerate(plc_control_buttons):
+            button = QPushButton(label)
+            button.setEnabled(False)
+            button.pressed.connect(
+                lambda _checked=False, node=node_id: self._write_plc_control(node, True)
+            )
+            button.released.connect(
+                lambda node=node_id: self._write_plc_control(node, False)
+            )
+            plc_controls_layout.addWidget(button, index // 2, index % 2)
+            self.plc_control_buttons[node_id] = button
+        layout.addWidget(CollapsibleSection("PLC CONTROLS", plc_controls, expanded=False))
 
         layout.addWidget(self.status_label)
         self.lbl_opponent_state = QLabel("Opponent: None  |  State: —  |  Script: —")
@@ -1502,6 +1538,7 @@ class OrionLiveDashboard(QWidget):
             worker.stop()
             self.lbl_opcua_status.setText("OPC UA: Disconnecting (sending zero)")
         self._opcua_connected = False
+        self._set_plc_control_buttons_enabled(False)
         self._plc_homed = False
         self._plc_state = None
         self._plc_pose_valid = False
@@ -1513,13 +1550,26 @@ class OrionLiveDashboard(QWidget):
         self._refresh_alignment_enabled()
         self._refresh_robot_motion_button()
 
+    def _write_plc_control(self, node_id: str, value: bool) -> None:
+        if not self._opcua_connected or self.opcua_worker is None:
+            return
+        queue_bool_write = getattr(self.opcua_worker, "queue_bool_write", None)
+        if queue_bool_write is not None:
+            queue_bool_write(node_id, value)
+
+    def _set_plc_control_buttons_enabled(self, enabled: bool) -> None:
+        for button in getattr(self, "plc_control_buttons", {}).values():
+            button.setEnabled(enabled)
+
     def _on_opcua_status(self, status: str) -> None:
         self.lbl_opcua_status.setText(f"OPC UA: {status}")
         if status.startswith("Connected"):
             self._opcua_connected = True
+            self._set_plc_control_buttons_enabled(True)
         elif status in ("Disconnected", "Error"):
             self.btn_enable_robot_motion.setChecked(False)
             self._opcua_connected = False
+            self._set_plc_control_buttons_enabled(False)
             self._pending_zero_revision = None
             self._plc_homed = False
             self._plc_state = None

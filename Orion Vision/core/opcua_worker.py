@@ -20,6 +20,14 @@ from core.coordinate_contract import (
 from Python_OPCUA import NODE_PREFIX, PLC_URL
 
 GVL_MACHINE_PREFIX = "|var|CODESYS Control for Linux SL.Application.GVL_Machine."
+APPLICATION_PREFIX = "|var|CODESYS Control for Linux SL.Application."
+MOTOR_RESET_NODE = f"ns=4;s={APPLICATION_PREFIX}GVL.bMotorReset"
+MACHINE_ON_NODE = f"ns=4;s={APPLICATION_PREFIX}PLC_PRG.bknopaan"
+HOME_ALL_NODE = f"ns=4;s={APPLICATION_PREFIX}PLC_PRG.bHomeAll"
+Y_UP_NODE = f"ns=4;s={APPLICATION_PREFIX}PLC_PRG.BStartlinksrechts"
+Y_DOWN_NODE = f"ns=4;s={APPLICATION_PREFIX}PLC_PRG.BStartrechtslinks"
+X_LEFT_NODE = f"ns=4;s={APPLICATION_PREFIX}PLC_PRG.bStartBeideLinks"
+X_RIGHT_NODE = f"ns=4;s={APPLICATION_PREFIX}PLC_PRG.bStartBeideRechts"
 VISION_SEQ_NODE = f"ns=4;s={NODE_PREFIX}nVisionSeqRx"
 POSE_X_NODE = f"ns=4;s={GVL_MACHINE_PREFIX}pose.rX"
 POSE_Y_NODE = f"ns=4;s={GVL_MACHINE_PREFIX}pose.rY"
@@ -74,6 +82,8 @@ class OpcUaWorker(QThread):
         self.pose_x_node_id = pose_x_node
         self.pose_y_node_id = pose_y_node
         self._mailbox_lock = threading.Lock()
+        self._control_write_lock = threading.Lock()
+        self._control_writes: deque[tuple[str, bool]] = deque()
         self._target_velocity = (0.0, 0.0)
         self._target_revision = 0
         self._motion_enabled = False
@@ -111,6 +121,11 @@ class OpcUaWorker(QThread):
             if was_enabled != enabled:
                 self._target_revision = (self._target_revision + 1) & 0x7FFFFFFF
             return self._target_revision
+
+    def queue_bool_write(self, node_id: str, value: bool) -> None:
+        """Queue one boolean OPC UA write for the PLC control buttons."""
+        with self._control_write_lock:
+            self._control_writes.append((node_id, bool(value)))
 
     @property
     def accepting_commands(self) -> bool:
@@ -279,6 +294,22 @@ class OpcUaWorker(QThread):
                         self.roundtrip_ms_avg, self.loop_hz
                     )
                     self._last_metrics_emit = now
+
+                control_writes = []
+                with self._control_write_lock:
+                    while self._control_writes:
+                        control_writes.append(self._control_writes.popleft())
+                if control_writes:
+                    await asyncio.wait_for(
+                        client.write_values(
+                            [client.get_node(node_id) for node_id, _ in control_writes],
+                            [
+                                ua.Variant(value, ua.VariantType.Boolean)
+                                for _, value in control_writes
+                            ],
+                        ),
+                        timeout=1.0,
+                    )
 
                 remaining = WRITE_INTERVAL_S - (
                     now - cycle_start
