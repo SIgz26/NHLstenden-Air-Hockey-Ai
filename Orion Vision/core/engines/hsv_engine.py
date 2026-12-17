@@ -15,9 +15,9 @@ class HsvEngine(BaseEngine):
     name = "hsv"
     parameter_schema = (
         {"name": "h_min", "label": "H Min", "type": "int", "min": int(0), "max": int(179), "default": int(0)},
-        {"name": "h_max", "label": "H Max", "type": "int", "min": int(0), "max": int(179), "default": int(16)},
-        {"name": "s_min", "label": "S Min", "type": "int", "min": int(0), "max": int(255), "default": int(154)},
-        {"name": "s_max", "label": "S Max", "type": "int", "min": int(0), "max": int(255), "default": int(218)},
+        {"name": "h_max", "label": "H Max", "type": "int", "min": int(0), "max": int(179), "default": int(9)},
+        {"name": "s_min", "label": "S Min", "type": "int", "min": int(0), "max": int(255), "default": int(165)},
+        {"name": "s_max", "label": "S Max", "type": "int", "min": int(0), "max": int(255), "default": int(210)},
         {"name": "v_min", "label": "V Min", "type": "int", "min": int(0), "max": int(255), "default": int(40)},
         {"name": "v_max", "label": "V Max", "type": "int", "min": int(0), "max": int(255), "default": int(255)},
         {"name": "min_area", "label": "Min Area", "type": "int", "min": int(1), "max": int(5000), "default": int(40)},
@@ -26,11 +26,6 @@ class HsvEngine(BaseEngine):
 
     def __init__(self) -> None:
         super().__init__()
-        self.h_min, self.h_max = 0, 9
-        self.s_min, self.s_max = 167, 218
-        self.v_min, self.v_max = 40, 255
-        self.min_area = 40
-        self.max_area = 2500
         self.MIN_CIRCULARITY = 0.55
         self.SCORE_DISTANCE_WEIGHT = 0.35
         self.SCORE_CIRCULARITY_WEIGHT = 120.0

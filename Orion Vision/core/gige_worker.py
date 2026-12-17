@@ -121,15 +121,12 @@ class GigECameraWorker(QThread):
         self._current_frame: np.ndarray | None = None
         self._mutex                                = QMutex()
 
-        # Default HSV window for the red/orange target #C55F26.
-        self.h_min, self.h_max = 0, 16
-        self.s_min, self.s_max = 154, 218
-        self.v_min, self.v_max = 40, 255
-        self.min_area  = 40
-        self.max_area  = 2500
-
         self.engine_name = "hsv"
         self.engine = self._build_engine(self.engine_name)
+        for parameter in getattr(self.engine, "parameter_schema", ()):
+            name = parameter["name"]
+            if hasattr(self.engine, name):
+                setattr(self, name, getattr(self.engine, name))
         self.sim_bridge = SimBridge()
         self.aruco_tracker = ArUcoMalletTracker()
         self.show_table_overlay = True
@@ -243,16 +240,14 @@ class GigECameraWorker(QThread):
 
     def set_engine(self, engine_name: str) -> None:
         normalized = self._normalize_engine_name(engine_name)
-        self.engine_name = normalized
-        self.engine = self._build_engine(normalized)
-        self.engine.update_settings(
-            h_min=self.h_min,
-            h_max=self.h_max,
-            s_min=self.s_min,
-            s_max=self.s_max,
-            v_min=self.v_min,
-            v_max=self.v_max,
-        )
+        if normalized != self.engine_name or self.engine is None:
+            self.engine_name = normalized
+            self.engine = self._build_engine(normalized)
+
+        for parameter in getattr(self.engine, "parameter_schema", ()):
+            name = parameter["name"]
+            if hasattr(self, name) and hasattr(self.engine, name):
+                setattr(self.engine, name, getattr(self, name))
 
     def set_fisheye_correction(self, enabled: bool, k1: float | None = None, k2: float | None = None) -> None:
         with QMutexLocker(self._mutex):
@@ -325,6 +320,15 @@ class GigECameraWorker(QThread):
             self.h_min, self.h_max = h_min, h_max
             self.s_min, self.s_max = s_min, s_max
             self.v_min, self.v_max = v_min, v_max
+        if self.engine is not None:
+            self.engine.update_settings(
+                h_min=h_min,
+                h_max=h_max,
+                s_min=s_min,
+                s_max=s_max,
+                v_min=v_min,
+                v_max=v_max,
+            )
 
     def _debug(self, message: str) -> None:
         print(message)

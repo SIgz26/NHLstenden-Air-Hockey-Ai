@@ -168,6 +168,14 @@ class OrionLiveDashboard(QWidget):
         self._plc_pose_valid = False
         self._plc_has_error = False
         self._robot_motion_enabled = False
+        self._plc_error_latched = False
+        self._plc_error_acknowledged = False
+        self._plc_error_recovery_pending = False
+        self._plc_error_popup_open = False
+        self._error_flash_step = 0
+        self._error_flash_timer = QTimer(self)
+        self._error_flash_timer.setInterval(260)
+        self._error_flash_timer.timeout.connect(self._tick_error_flash)
         self._alignment_target_pending: tuple[float, float] | None = None
         self._alignment_target_table_mm: tuple[float, float] | None = None
         self._alignment_target_plc_mm: tuple[float, float] | None = None
@@ -184,6 +192,7 @@ class OrionLiveDashboard(QWidget):
         )
         self.on_back = on_back_callback
         self._init_ui()
+        self._init_error_overlay()
         self._motion_safety_timer.start()
 
     # ──────────────────────────────────────────────────────────────────
@@ -387,6 +396,16 @@ class OrionLiveDashboard(QWidget):
         self.btn_open_digital_twin.clicked.connect(self._open_digital_twin)
         btn_row.addWidget(self.btn_open_digital_twin)
         layout.addLayout(btn_row)
+
+        self.lbl_plc_live_status = QLabel("PLC STATUS // WAITING FOR OPC UA")
+        self.lbl_plc_live_status.setWordWrap(True)
+        self.lbl_plc_live_status.setAlignment(Qt.AlignCenter)
+        self.lbl_plc_live_status.setStyleSheet(
+            "QLabel { color: #d7d9dc; background: #171b1f; "
+            "border: 2px solid #59636d; border-radius: 6px; "
+            "font-weight: bold; padding: 8px; font-size: 15px; }"
+        )
+        layout.addWidget(self.lbl_plc_live_status)
 
         # Keep the camera image as the main element of the live view.
         self.feed_primary = ClickableVideoLabel("Live Camera Feed (Offline)")
@@ -1013,6 +1032,7 @@ class OrionLiveDashboard(QWidget):
             and worker.accepting_commands
             and self._plc_homed
             and not self._plc_has_error
+            and not self._plc_error_recovery_pending
             and self._plc_state in {30, 40}
         )
 
@@ -1602,11 +1622,55 @@ class OrionLiveDashboard(QWidget):
             numeric_state if isinstance(numeric_state, int) else None
         )
         self._plc_has_error = has_error
-        self.lbl_plc_machine_status.setText(
+        status_text = (
             f"PLC: Homed {'Yes' if homed else 'No'} | "
             f"Tracking {'Yes' if tracking else 'No'} | "
             f"Error {'Yes' if has_error else 'No'} | State {state_text}"
         )
+        self.lbl_plc_machine_status.setText(status_text)
+        if hasattr(self, "lbl_plc_live_status"):
+            live_text = (
+                f"PLC STATUS // "
+                f"{'ERROR' if has_error else 'OK'}"
+                f" | {'HOMED' if homed else 'NOT HOMED'}"
+                f" | {'TRACKING' if tracking else 'NO TRACKING'}"
+                f" | {state_text}"
+            )
+            self.lbl_plc_live_status.setText(live_text)
+            if has_error:
+                style = (
+                    "QLabel { color: white; background: #6b1118; "
+                    "border: 3px solid #ff3347; border-radius: 6px; "
+                    "font-weight: bold; padding: 8px; font-size: 15px; }"
+                )
+            elif homed and tracking:
+                style = (
+                    "QLabel { color: #bdf58a; background: #15331d; "
+                    "border: 3px solid #69d13d; border-radius: 6px; "
+                    "font-weight: bold; padding: 8px; font-size: 15px; }"
+                )
+            else:
+                style = (
+                    "QLabel { color: #f2d27a; background: #332817; "
+                    "border: 3px solid #d9a72e; border-radius: 6px; "
+                    "font-weight: bold; padding: 8px; font-size: 15px; }"
+                )
+            self.lbl_plc_live_status.setStyleSheet(style)
+
+        if has_error and not self._plc_error_latched:
+            self._plc_error_latched = True
+            self._plc_error_acknowledged = False
+            self._plc_error_recovery_pending = True
+            self.btn_enable_robot_motion.setChecked(False)
+            self._abort_alignment("PLC-fout: robot automatisch uitgeschakeld")
+            self._start_error_screen_alert()
+            self._show_plc_error_popup()
+        elif not has_error and self._plc_error_latched:
+            self._plc_error_latched = False
+            if self._plc_error_acknowledged:
+                self._plc_error_recovery_pending = False
+            self._stop_error_screen_alert()
+
         if (
             self._alignment_active
             or self._alignment_target_pending is not None
@@ -1617,6 +1681,68 @@ class OrionLiveDashboard(QWidget):
                 self._abort_alignment(f"Uitlijning afgebroken: {reason}")
         self._refresh_alignment_enabled()
         self._refresh_robot_motion_button()
+
+    def _init_error_overlay(self) -> None:
+        self._error_border = QWidget(self)
+        self._error_border.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self._error_border.setStyleSheet(
+            "background: transparent; border: 18px solid rgba(255, 30, 45, 235);"
+        )
+        self._error_border.hide()
+        self._error_border.raise_()
+        self._error_border.setGeometry(self.rect())
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if hasattr(self, "_error_border"):
+            self._error_border.setGeometry(self.rect())
+            self._error_border.raise_()
+
+    def _start_error_screen_alert(self) -> None:
+        self._error_flash_timer.stop()
+        self._error_flash_step = 0
+        self._error_border.hide()
+        self._error_flash_timer.start()
+
+    def _tick_error_flash(self) -> None:
+        self._error_flash_step += 1
+        if self._error_flash_step % 2:
+            self._error_border.show()
+            self._error_border.raise_()
+        else:
+            self._error_border.hide()
+
+    def _stop_error_screen_alert(self) -> None:
+        self._error_flash_timer.stop()
+        self._error_border.hide()
+
+    def _show_plc_error_popup(self) -> None:
+        if self._plc_error_popup_open:
+            return
+        self._plc_error_popup_open = True
+        popup = QMessageBox(self)
+        popup.setIcon(QMessageBox.Warning)
+        popup.setWindowTitle("PLC-fout — robot uitgeschakeld")
+        popup.setText("Er is een fout gemeld door de PLC.")
+        popup.setInformativeText(
+            "De robotbeweging is automatisch uitgeschakeld. "
+            "Bevestig deze melding pas nadat de fout is weggewerkt en controleer "
+            "het PLC-beeld. Na bevestiging moet de robot handmatig opnieuw worden "
+            "INGESCHAKELD."
+        )
+        popup.setStandardButtons(QMessageBox.Ok)
+        popup.setStyleSheet(
+            "QMessageBox { background: #f4f4f4; }"
+            "QLabel { color: #000000; background: transparent; }"
+            "QPushButton { color: #000000; background: #ffffff; }"
+        )
+        for label in popup.findChildren(QLabel):
+            label.setStyleSheet("color: #000000; background: transparent;")
+        popup.exec_()
+        self._plc_error_acknowledged = True
+        self._plc_error_popup_open = False
+        if not self._plc_has_error:
+            self._plc_error_recovery_pending = False
 
     def _offer_dummy_sac_model(self) -> bool:
         """Offer the bundled untrained model when no policy has been selected."""
@@ -2161,11 +2287,19 @@ class OrionLiveDashboard(QWidget):
 
         if self.combo_engine.currentText() == "HSV Detection":
             self.engine_settings_layout.addLayout(self._build_color_picker_row())
-            # Default HSV window for the red/orange target #C55F26.
-            self.slider_h_min, self.lbl_h_min = self._add_slider("Hue Min:", 0, 179, 0, self.engine_settings_layout)
-            self.slider_h_max, self.lbl_h_max = self._add_slider("Hue Max:", 0, 179, 16, self.engine_settings_layout)
-            self.slider_s_min, self.lbl_s_min = self._add_slider("Sat Min:", 0, 255, 154, self.engine_settings_layout)
-            self.slider_s_max, self.lbl_s_max = self._add_slider("Sat Max:", 0, 255, 218, self.engine_settings_layout)
+            schema_defaults = {param["name"]: param for param in schema}
+            h_min_param = schema_defaults["h_min"]
+            h_max_param = schema_defaults["h_max"]
+            s_min_param = schema_defaults["s_min"]
+            s_max_param = schema_defaults["s_max"]
+            h_min_default = getattr(engine, "h_min", h_min_param["default"])
+            h_max_default = getattr(engine, "h_max", h_max_param["default"])
+            s_min_default = getattr(engine, "s_min", s_min_param["default"])
+            s_max_default = getattr(engine, "s_max", s_max_param["default"])
+            self.slider_h_min, self.lbl_h_min = self._add_slider("Hue Min:", h_min_param["min"], h_min_param["max"], h_min_default, self.engine_settings_layout)
+            self.slider_h_max, self.lbl_h_max = self._add_slider("Hue Max:", h_max_param["min"], h_max_param["max"], h_max_default, self.engine_settings_layout)
+            self.slider_s_min, self.lbl_s_min = self._add_slider("Sat Min:", s_min_param["min"], s_min_param["max"], s_min_default, self.engine_settings_layout)
+            self.slider_s_max, self.lbl_s_max = self._add_slider("Sat Max:", s_max_param["min"], s_max_param["max"], s_max_default, self.engine_settings_layout)
             self.hsv_slider_map = {
                 "h_min": self.slider_h_min,
                 "h_max": self.slider_h_max,
@@ -2238,7 +2372,8 @@ class OrionLiveDashboard(QWidget):
                     self.live_worker.update_hsv(
                         self.slider_h_min.value(), self.slider_h_max.value(),
                         self.slider_s_min.value(), self.slider_s_max.value(),
-                        v_min=20, v_max=255,
+                        v_min=int(engine_params.get("v_min", 20)),
+                        v_max=int(engine_params.get("v_max", 255)),
                     )
             self.live_worker.set_engine(self.combo_engine.currentText())
             if self.live_worker.engine is not None:

@@ -9,6 +9,9 @@ class BaseEngine:
 
     def __init__(self) -> None:
         self.last_result = None
+        for parameter in self.parameter_schema:
+            if "default" in parameter:
+                setattr(self, parameter["name"], parameter["default"])
 
     def update_settings(self, **kwargs) -> None:
         """Update engine parameters dynamically from the UI or worker."""

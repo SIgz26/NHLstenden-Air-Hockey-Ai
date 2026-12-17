@@ -90,9 +90,9 @@ def test_live_stream_uses_red_target_and_less_negative_fisheye_default(dashboard
     assert dashboard.fisheye_k1_slider.value() == -200
     dashboard.combo_engine.setCurrentText("HSV Detection")
     assert dashboard.slider_h_min.value() == 0
-    assert dashboard.slider_h_max.value() == 16
-    assert dashboard.slider_s_min.value() == 154
-    assert dashboard.slider_s_max.value() == 218
+    assert dashboard.slider_h_max.value() == 9
+    assert dashboard.slider_s_min.value() == 165
+    assert dashboard.slider_s_max.value() == 210
 
 
 @pytest.mark.parametrize(("state", "ready"), [(30, True), (40, True), (25, False)])
